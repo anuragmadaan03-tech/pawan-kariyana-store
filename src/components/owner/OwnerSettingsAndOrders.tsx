@@ -26,10 +26,12 @@ export function OwnerOrdersPanel({
   token,
   liveStatus,
   onReloadOverview,
+  refreshSignal = 0,
 }: {
   token: string;
   liveStatus: LiveStoreStatus | null;
   onReloadOverview: () => Promise<void>;
+  refreshSignal?: number;
 }) {
   const [orders, setOrders] = useState<Order[]>([]);
   const [statusFilter, setStatusFilter] = useState('All');
@@ -64,6 +66,9 @@ export function OwnerOrdersPanel({
 
   useEffect(() => {
     loadOrders().catch(() => {});
+  }, [refreshSignal]);
+
+  useEffect(() => {
     return () => {
       if (watchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
         navigator.geolocation.clearWatch(watchIdRef.current);

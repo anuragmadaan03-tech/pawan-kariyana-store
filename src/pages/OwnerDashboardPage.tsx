@@ -19,10 +19,12 @@ import {
   Tag,
   Truck,
   Users,
+  Volume2,
+  VolumeX,
   Warehouse,
   X,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { BillScannerPanel } from '../components/owner/BillScannerPanel.tsx';
 import {
   OwnerCategoriesPanel,
@@ -39,6 +41,11 @@ import {
   OwnerScheduleAndSettingsPanel,
 } from '../components/owner/OwnerSettingsAndOrders.tsx';
 import { apiRequest } from '../lib/api.ts';
+import {
+  playJaiShreeRamTune,
+  stopOrderAlertAudio,
+  unlockOrderAlertAudio,
+} from '../lib/orderAlertSound.ts';
 import type { AppPage, AuthUser, Category, LiveStoreStatus, Order, Product } from '../types.ts';
 
 type OwnerSection =
@@ -103,6 +110,17 @@ export function OwnerDashboardPage({
     Array<{ id: number; title: string; message: string; is_read: number; created_at: string }>
   >([]);
   const [showAlertsDrawer, setShowAlertsDrawer] = useState(false);
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [orderRefreshSignal, setOrderRefreshSignal] = useState(0);
+  const [newOrderBanner, setNewOrderBanner] = useState<{
+    orderNumber: string;
+    customerName: string;
+    totalAmount: number;
+  } | null>(null);
+
+  const lastKnownOrderIdRef = useRef<number | null>(null);
+  const soundEnabledRef = useRef<boolean>(true);
+  soundEnabledRef.current = soundEnabled;
 
   async function loadDashboardAll() {
     if (!token) return;
@@ -120,6 +138,13 @@ export function OwnerDashboardPage({
     setOwnerProducts(pr.products || []);
     setOwnerCategories(ca.categories || []);
     setNotifications(no.notifications || []);
+
+    const maxOrderId = (ov.recentOrders || []).reduce((max, o) => Math.max(max, o.id), 0);
+    if (lastKnownOrderIdRef.current === null) {
+      lastKnownOrderIdRef.current = maxOrderId;
+    } else if (maxOrderId > lastKnownOrderIdRef.current) {
+      lastKnownOrderIdRef.current = maxOrderId;
+    }
   }
 
   useEffect(() => {
@@ -127,6 +152,64 @@ export function OwnerDashboardPage({
       loadDashboardAll().catch(() => {});
     }
   }, [user, token]);
+
+  // Unlock browser AudioContext on first owner tap/click inside dashboard
+  useEffect(() => {
+    const unlock = () => unlockOrderAlertAudio();
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('keydown', unlock, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+      stopOrderAlertAudio();
+    };
+  }, []);
+
+  // Poll every 6 seconds for newly arrived customer orders and play "Jai Shree Ram" tune
+  useEffect(() => {
+    if (user?.role !== 'owner' || !token) return;
+    const interval = setInterval(async () => {
+      try {
+        const ov = await apiRequest<{ kpis: OverviewKpis; recentOrders: Order[]; liveStatus: LiveStoreStatus }>(
+          '/api/owner/overview',
+          { token }
+        );
+        const orders = ov.recentOrders || [];
+        const maxOrderId = orders.reduce((max, o) => Math.max(max, o.id), 0);
+
+        if (lastKnownOrderIdRef.current !== null && maxOrderId > lastKnownOrderIdRef.current) {
+          const newest = orders.find((o) => o.id === maxOrderId) || orders[0];
+          lastKnownOrderIdRef.current = maxOrderId;
+          setOrderRefreshSignal((s) => s + 1);
+          if (newest) {
+            setNewOrderBanner({
+              orderNumber: newest.order_number,
+              customerName: newest.customer_name,
+              totalAmount: newest.total_amount,
+            });
+            if (soundEnabledRef.current) {
+              playJaiShreeRamTune({
+                orderNumber: newest.order_number,
+                customerName: newest.customer_name,
+              });
+            }
+          }
+          const no = await apiRequest<{ notifications: typeof notifications }>('/api/owner/notifications', { token });
+          setNotifications(no.notifications || []);
+        } else if (lastKnownOrderIdRef.current === null) {
+          lastKnownOrderIdRef.current = maxOrderId;
+        }
+
+        setKpis(ov.kpis);
+        setRecentOrders(orders);
+        setLiveStatus(ov.liveStatus);
+      } catch {
+        // Non-blocking background polling
+      }
+    }, 6000);
+
+    return () => clearInterval(interval);
+  }, [user?.role, token]);
 
   if (!user || user.role !== 'owner' || !token) {
     return (
@@ -199,7 +282,39 @@ export function OwnerDashboardPage({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Jai Shree Ram New-Order Alert Sound Controls */}
+            <div className="inline-flex items-center overflow-hidden rounded-lg border border-amber-300 bg-amber-50">
+              <button
+                type="button"
+                onClick={() => {
+                  unlockOrderAlertAudio();
+                  const next = !soundEnabled;
+                  setSoundEnabled(next);
+                  if (!next) {
+                    stopOrderAlertAudio();
+                  } else {
+                    playJaiShreeRamTune({ speak: true });
+                  }
+                }}
+                title="Toggle automatic Jai Shree Ram tune when new order arrives"
+                className="inline-flex h-10 items-center gap-1.5 px-3 text-xs font-bold text-amber-900 hover:bg-amber-100"
+              >
+                {soundEnabled ? <Volume2 className="h-4 w-4 text-amber-700" /> : <VolumeX className="h-4 w-4 text-slate-500" />}
+                <span className="hidden sm:inline">{soundEnabled ? 'Jai Shree Ram Tune: ON' : 'Tune Muted'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  unlockOrderAlertAudio();
+                  playJaiShreeRamTune({ speak: true });
+                }}
+                className="h-10 border-l border-amber-300 bg-amber-100/80 px-2.5 text-[11px] font-bold text-amber-950 hover:bg-amber-200"
+              >
+                Test Tune
+              </button>
+            </div>
+
             {/* Master Store Open/Close Button ONLY in Owner Hand */}
             {liveStatus && (
               <button
@@ -252,6 +367,48 @@ export function OwnerDashboardPage({
           </div>
         </div>
       </header>
+
+      {/* Live New Order Banner when Jai Shree Ram Tune Plays */}
+      {newOrderBanner && (
+        <div className="mx-auto max-w-7xl px-4 pt-3">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950 shadow-sm">
+            <div className="flex items-center gap-2.5">
+              <Volume2 className="h-5 w-5 text-amber-700 shrink-0" />
+              <div>
+                <p className="font-bold text-sm">
+                  🙏 Jai Shree Ram! New Order {newOrderBanner.orderNumber} Received!
+                </p>
+                <p className="text-amber-900">
+                  Customer: <strong>{newOrderBanner.customerName}</strong> · Bill Amount:{' '}
+                  <strong className="font-mono">₹{newOrderBanner.totalAmount.toFixed(2)}</strong>
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setSection('orders');
+                  setNewOrderBanner(null);
+                }}
+                className="h-9 rounded-lg bg-blue-700 px-3.5 font-semibold text-white hover:bg-blue-800"
+              >
+                View Order Now
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  stopOrderAlertAudio();
+                  setNewOrderBanner(null);
+                }}
+                className="h-9 rounded-lg border border-amber-300 bg-white px-3 font-semibold text-amber-900"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Alerts Dropdown */}
       {showAlertsDrawer && (
@@ -447,6 +604,7 @@ export function OwnerDashboardPage({
               token={token}
               liveStatus={liveStatus}
               onReloadOverview={loadDashboardAll}
+              refreshSignal={orderRefreshSignal}
             />
           )}
 
