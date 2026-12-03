@@ -179,6 +179,16 @@ export function initDatabase(): void {
       razorpay_payment_id TEXT DEFAULT '',
       upi_reference TEXT DEFAULT '',
       notes TEXT DEFAULT '',
+      delivery_instructions TEXT DEFAULT '',
+      customer_lat REAL,
+      customer_lng REAL,
+      customer_location_note TEXT DEFAULT '',
+      delivery_partner_name TEXT DEFAULT '',
+      delivery_partner_phone TEXT DEFAULT '',
+      delivery_partner_lat REAL,
+      delivery_partner_lng REAL,
+      delivery_partner_location_note TEXT DEFAULT '',
+      delivery_partner_updated_at TEXT DEFAULT '',
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now')),
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
@@ -321,7 +331,32 @@ export function initDatabase(): void {
     );
   `);
 
+  ensureOrderColumns();
   seedInitialData();
+}
+
+function ensureOrderColumns(): void {
+  const existingCols = new Set(
+    (db.prepare('PRAGMA table_info(orders)').all() as Array<{ name: string }>).map((c) => c.name)
+  );
+  const migrations: Array<[string, string]> = [
+    ['delivery_instructions', "TEXT DEFAULT ''"],
+    ['customer_lat', 'REAL'],
+    ['customer_lng', 'REAL'],
+    ['customer_location_note', "TEXT DEFAULT ''"],
+    ['delivery_partner_name', "TEXT DEFAULT ''"],
+    ['delivery_partner_phone', "TEXT DEFAULT ''"],
+    ['delivery_partner_lat', 'REAL'],
+    ['delivery_partner_lng', 'REAL'],
+    ['delivery_partner_location_note', "TEXT DEFAULT ''"],
+    ['delivery_partner_updated_at', "TEXT DEFAULT ''"],
+  ];
+
+  for (const [col, def] of migrations) {
+    if (!existingCols.has(col)) {
+      db.exec(`ALTER TABLE orders ADD COLUMN ${col} ${def}`);
+    }
+  }
 }
 
 function seedInitialData(): void {

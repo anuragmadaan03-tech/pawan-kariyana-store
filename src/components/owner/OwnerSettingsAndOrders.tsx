@@ -1,5 +1,5 @@
-import { Download, Trash2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { Download, LocateFixed, MapPin, MessageCircle, PhoneCall, Trash2, Truck } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { apiRequest } from '../../lib/api.ts';
 import { downloadOrderInvoicePdf } from '../../lib/invoicePdf.ts';
 import type {
@@ -11,6 +11,16 @@ import type {
   Order,
   Product,
 } from '../../types.ts';
+import { LiveLocationPreview, requestCurrentGpsLocation } from '../LiveLocationMap.tsx';
+
+interface PartnerDraft {
+  name: string;
+  phone: string;
+  note: string;
+  lat: string;
+  lng: string;
+  markOut: boolean;
+}
 
 export function OwnerOrdersPanel({
   token,
@@ -23,18 +33,63 @@ export function OwnerOrdersPanel({
 }) {
   const [orders, setOrders] = useState<Order[]>([]);
   const [statusFilter, setStatusFilter] = useState('All');
+  const [partnerDrafts, setPartnerDrafts] = useState<Record<number, PartnerDraft>>({});
+  const [gpsLoadingId, setGpsLoadingId] = useState<number | null>(null);
+  const [savingLocId, setSavingLocId] = useState<number | null>(null);
+  const [feedbackMap, setFeedbackMap] = useState<Record<number, string>>({});
+  const [watchOrderId, setWatchOrderId] = useState<number | null>(null);
+  const watchIdRef = useRef<number | null>(null);
 
   async function loadOrders() {
     const res = await apiRequest<{ orders: Order[] }>('/api/owner/orders', { token });
-    setOrders(res.orders || []);
+    const list = res.orders || [];
+    setOrders(list);
+    setPartnerDrafts((prev) => {
+      const next: Record<number, PartnerDraft> = { ...prev };
+      for (const o of list) {
+        if (!next[o.id]) {
+          next[o.id] = {
+            name: o.delivery_partner_name || '',
+            phone: o.delivery_partner_phone || liveStatus?.settings?.phone || '9817041116',
+            note: o.delivery_partner_location_note || '',
+            lat: typeof o.delivery_partner_lat === 'number' ? String(o.delivery_partner_lat) : '',
+            lng: typeof o.delivery_partner_lng === 'number' ? String(o.delivery_partner_lng) : '',
+            markOut: o.order_status !== 'Out for Delivery' && o.order_status !== 'Delivered' && o.order_status !== 'Cancelled',
+          };
+        }
+      }
+      return next;
+    });
   }
 
   useEffect(() => {
     loadOrders().catch(() => {});
+    return () => {
+      if (watchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+      }
+    };
   }, []);
 
   const filtered = orders.filter((o) => statusFilter === 'All' || o.order_status === statusFilter);
   const statuses = ['Pending', 'Accepted', 'Processing', 'Out for Delivery', 'Delivered', 'Cancelled'];
+
+  function updateDraft(orderId: number, patch: Partial<PartnerDraft>) {
+    setPartnerDrafts((prev) => ({
+      ...prev,
+      [orderId]: {
+        ...(prev[orderId] || {
+          name: '',
+          phone: liveStatus?.settings?.phone || '9817041116',
+          note: '',
+          lat: '',
+          lng: '',
+          markOut: false,
+        }),
+        ...patch,
+      },
+    }));
+  }
 
   async function updateOrder(orderId: number, orderStatus: string, paymentStatus?: string) {
     await apiRequest(`/api/owner/orders/${orderId}/status`, {
@@ -45,11 +100,135 @@ export function OwnerOrdersPanel({
     await Promise.all([loadOrders(), onReloadOverview()]);
   }
 
+  async function captureOwnerGps(orderId: number) {
+    setGpsLoadingId(orderId);
+    setFeedbackMap((prev) => ({ ...prev, [orderId]: '' }));
+    try {
+      const point = await requestCurrentGpsLocation();
+      updateDraft(orderId, {
+        lat: String(point.lat),
+        lng: String(point.lng),
+        note: point.address || partnerDrafts[orderId]?.note || 'On the way to your location',
+      });
+      setFeedbackMap((prev) => ({
+        ...prev,
+        [orderId]: 'Live GPS detected! Click "Save & Share Location" to push to customer.',
+      }));
+    } catch (err) {
+      setFeedbackMap((prev) => ({
+        ...prev,
+        [orderId]: err instanceof Error ? err.message : 'Unable to fetch GPS.',
+      }));
+    } finally {
+      setGpsLoadingId(null);
+    }
+  }
+
+  async function saveDeliveryPartnerLocation(orderId: number, silent = false) {
+    const draft = partnerDrafts[orderId];
+    if (!draft) return;
+    if (!silent) setSavingLocId(orderId);
+    try {
+      await apiRequest(`/api/owner/orders/${orderId}/delivery-partner`, {
+        method: 'PUT',
+        token,
+        body: {
+          deliveryPartnerName: draft.name,
+          deliveryPartnerPhone: draft.phone,
+          deliveryPartnerLat: draft.lat,
+          deliveryPartnerLng: draft.lng,
+          deliveryPartnerLocationNote: draft.note,
+          markOutForDelivery: draft.markOut,
+          notifyCustomer: !silent,
+        },
+      });
+      await Promise.all([loadOrders(), onReloadOverview()]);
+      if (!silent) {
+        setFeedbackMap((prev) => ({
+          ...prev,
+          [orderId]: 'Delivery partner details & live location shared with customer!',
+        }));
+      }
+    } catch (err) {
+      if (!silent) {
+        setFeedbackMap((prev) => ({
+          ...prev,
+          [orderId]: err instanceof Error ? err.message : 'Failed to save delivery partner location.',
+        }));
+      }
+    } finally {
+      if (!silent) setSavingLocId(null);
+    }
+  }
+
+  function toggleAutoLiveWatch(orderId: number) {
+    if (watchOrderId === orderId) {
+      if (watchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+      }
+      watchIdRef.current = null;
+      setWatchOrderId(null);
+      setFeedbackMap((prev) => ({ ...prev, [orderId]: 'Stopped continuous live GPS broadcast.' }));
+      return;
+    }
+
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setFeedbackMap((prev) => ({ ...prev, [orderId]: 'Browser GPS is not supported here.' }));
+      return;
+    }
+
+    if (watchIdRef.current !== null) {
+      navigator.geolocation.clearWatch(watchIdRef.current);
+    }
+
+    setWatchOrderId(orderId);
+    let lastSentAt = 0;
+    watchIdRef.current = navigator.geolocation.watchPosition(
+      (pos) => {
+        const now = Date.now();
+        const lat = pos.coords.latitude.toFixed(6);
+        const lng = pos.coords.longitude.toFixed(6);
+        updateDraft(orderId, { lat, lng });
+        if (now - lastSentAt >= 12000) {
+          lastSentAt = now;
+          const draft = partnerDrafts[orderId];
+          apiRequest(`/api/owner/orders/${orderId}/delivery-partner`, {
+            method: 'PUT',
+            token,
+            body: {
+              deliveryPartnerName: draft?.name || 'Pawan Store Delivery',
+              deliveryPartnerPhone: draft?.phone || liveStatus?.settings?.phone || '9817041116',
+              deliveryPartnerLat: lat,
+              deliveryPartnerLng: lng,
+              deliveryPartnerLocationNote: draft?.note || 'Live on delivery route',
+              markOutForDelivery: false,
+              notifyCustomer: false,
+            },
+          })
+            .then(() => loadOrders())
+            .catch(() => {});
+        }
+      },
+      (err) => {
+        setFeedbackMap((prev) => ({
+          ...prev,
+          [orderId]: err.message || 'Live GPS tracking permission denied.',
+        }));
+        setWatchOrderId(null);
+      },
+      { enableHighAccuracy: true, maximumAge: 10000, timeout: 15000 }
+    );
+    setFeedbackMap((prev) => ({
+      ...prev,
+      [orderId]: 'Live GPS auto-broadcast enabled (updates customer map every ~12s).',
+    }));
+  }
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="font-display text-xl font-bold text-slate-900">
-          Customer Orders ({orders.length})
+          Customer Orders &amp; Two-Way Live Delivery ({orders.length})
         </h2>
         <div className="flex flex-wrap gap-1.5">
           {['All', ...statuses].map((st) => (
@@ -74,83 +253,282 @@ export function OwnerOrdersPanel({
           No orders in this status.
         </p>
       ) : (
-        <div className="space-y-3">
-          {filtered.map((o) => (
-            <div key={o.id} className="rounded-xl border border-slate-200 bg-white p-4 text-sm">
-              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-3">
-                <div>
-                  <p className="font-mono font-bold text-slate-900">
-                    {o.order_number} · {o.customer_name} ({o.customer_phone})
-                  </p>
-                  <p className="text-xs text-slate-600">
-                    {o.delivery_address}, {o.locality} - {o.pincode} · {new Date(o.created_at).toLocaleString('en-IN')}
-                  </p>
-                  <p className="mt-1 text-xs text-slate-500">
-                    Payment:{' '}
-                    <strong>{o.payment_method === 'UPI_DIRECT' ? 'FamPay UPI' : o.payment_method}</strong> (
-                    {o.payment_status})
-                    {o.upi_reference ? ` · FamPay UTR: ${o.upi_reference}` : ''}
-                  </p>
+        <div className="space-y-4">
+          {filtered.map((o) => {
+            const draft = partnerDrafts[o.id] || {
+              name: o.delivery_partner_name || '',
+              phone: o.delivery_partner_phone || liveStatus?.settings?.phone || '9817041116',
+              note: o.delivery_partner_location_note || '',
+              lat: typeof o.delivery_partner_lat === 'number' ? String(o.delivery_partner_lat) : '',
+              lng: typeof o.delivery_partner_lng === 'number' ? String(o.delivery_partner_lng) : '',
+              markOut: false,
+            };
+            const instructions = o.delivery_instructions || o.notes;
+            const cleanCustomerPhone = (o.customer_phone || '').replace(/\D/g, '').slice(-10);
+
+            return (
+              <div key={o.id} className="rounded-xl border border-slate-200 bg-white p-4 text-sm space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-3">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="font-mono font-bold text-slate-900">
+                        {o.order_number} · {o.customer_name}
+                      </p>
+                      <span className="rounded bg-blue-50 px-2 py-0.5 font-mono text-xs font-semibold text-blue-800">
+                        +91 {cleanCustomerPhone}
+                      </span>
+                      {cleanCustomerPhone.length === 10 && (
+                        <>
+                          <a
+                            href={`tel:+91${cleanCustomerPhone}`}
+                            className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100"
+                          >
+                            <PhoneCall className="h-3 w-3" />
+                            <span>Call</span>
+                          </a>
+                          <a
+                            href={`https://wa.me/91${cleanCustomerPhone}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100"
+                          >
+                            <MessageCircle className="h-3 w-3" />
+                            <span>WhatsApp</span>
+                          </a>
+                        </>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-600">
+                      {o.delivery_address}, {o.locality} - {o.pincode} · {new Date(o.created_at).toLocaleString('en-IN')}
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      Payment:{' '}
+                      <strong>{o.payment_method === 'UPI_DIRECT' ? 'FamPay UPI' : o.payment_method}</strong> (
+                      {o.payment_status})
+                      {o.upi_reference ? ` · FamPay UTR: ${o.upi_reference}` : ''}
+                    </p>
+                  </div>
+                  <div className="text-right tabular-nums">
+                    <p className="font-mono text-lg font-extrabold text-blue-700">₹{o.total_amount.toFixed(2)}</p>
+                    <button
+                      type="button"
+                      onClick={() => downloadOrderInvoicePdf(o, liveStatus?.settings)}
+                      className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-blue-700 hover:underline"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>PDF Invoice</span>
+                    </button>
+                  </div>
                 </div>
-                <div className="text-right tabular-nums">
-                  <p className="font-mono text-lg font-extrabold text-blue-700">₹{o.total_amount.toFixed(2)}</p>
-                  <button
-                    type="button"
-                    onClick={() => downloadOrderInvoicePdf(o, liveStatus?.settings)}
-                    className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-blue-700 hover:underline"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    <span>PDF Invoice</span>
-                  </button>
-                </div>
-              </div>
 
-              <div className="mt-3 text-xs text-slate-700 space-y-1">
-                {(o.items || []).map((it) => (
-                  <p key={it.id}>
-                    {it.product_name} ({it.weight_label}) × {it.quantity} — ₹{it.line_total.toFixed(2)}
-                  </p>
-                ))}
-              </div>
-
-              <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
-                <span className="text-xs font-semibold text-slate-600">Order Stage:</span>
-                <select
-                  value={o.order_status}
-                  onChange={(e) => updateOrder(o.id, e.target.value)}
-                  className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-900"
-                >
-                  {statuses.map((st) => (
-                    <option key={st} value={st}>
-                      {st}
-                    </option>
-                  ))}
-                </select>
-
-                <span className="ml-2 text-xs font-semibold text-slate-600">Payment:</span>
-                <select
-                  value={o.payment_status}
-                  onChange={(e) => updateOrder(o.id, o.order_status, e.target.value)}
-                  className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-900"
-                >
-                  {['Pending', 'Paid', 'Failed', 'Refund Initiated', 'Refunded'].map((ps) => (
-                    <option key={ps} value={ps}>
-                      {ps}
-                    </option>
-                  ))}
-                </select>
-                {o.payment_method === 'UPI_DIRECT' && o.payment_status === 'Pending' && (
-                  <button
-                    type="button"
-                    onClick={() => updateOrder(o.id, o.order_status === 'Pending' ? 'Accepted' : o.order_status, 'Paid')}
-                    className="h-9 rounded-lg bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700"
-                  >
-                    Verify FamPay &amp; Mark Paid
-                  </button>
+                {/* Customer Order Instructions */}
+                {instructions && (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-950">
+                    <strong className="uppercase tracking-wide text-[11px]">Customer Order Instructions:</strong>{' '}
+                    {instructions}
+                  </div>
                 )}
+
+                {/* Order Line Items */}
+                <div className="text-xs text-slate-700 space-y-1">
+                  {(o.items || []).map((it) => (
+                    <p key={it.id}>
+                      {it.product_name} ({it.weight_label}) × {it.quantity} — ₹{it.line_total.toFixed(2)}
+                    </p>
+                  ))}
+                </div>
+
+                {/* Customer Live Location & Address (Visible to Store Owner) */}
+                {(typeof o.customer_lat === 'number' && typeof o.customer_lng === 'number') || o.customer_location_note ? (
+                  <div className="space-y-2">
+                    {o.customer_location_note && !(typeof o.customer_lat === 'number') && (
+                      <p className="rounded-lg border border-blue-200 bg-blue-50/60 px-3 py-2 text-xs text-blue-950">
+                        <MapPin className="mr-1 inline h-3.5 w-3.5 text-blue-700" />
+                        <strong>Customer Live Address Note:</strong> {o.customer_location_note}
+                      </p>
+                    )}
+                    {typeof o.customer_lat === 'number' && typeof o.customer_lng === 'number' && (
+                      <LiveLocationPreview
+                        title="Customer Live Location & Address"
+                        lat={o.customer_lat}
+                        lng={o.customer_lng}
+                        subtitle={o.customer_location_note || `${o.delivery_address}, ${o.locality} - ${o.pincode}`}
+                        otherLat={o.delivery_partner_lat}
+                        otherLng={o.delivery_partner_lng}
+                        otherLabel="Delivery Partner"
+                        heightClass="h-44"
+                      />
+                    )}
+                  </div>
+                ) : null}
+
+                {/* Delivery Partner & Live GPS Sharing (Customer Sees Delivery Partner) */}
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                      <Truck className="h-4 w-4 text-blue-700" />
+                      <span>Delivery Partner &amp; Live Location (Shared With Customer)</span>
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        disabled={gpsLoadingId === o.id}
+                        onClick={() => captureOwnerGps(o.id)}
+                        className="inline-flex h-8 items-center gap-1 rounded-lg bg-blue-700 px-2.5 text-[11px] font-semibold text-white hover:bg-blue-800 disabled:bg-blue-400"
+                      >
+                        <LocateFixed className="h-3.5 w-3.5" />
+                        <span>{gpsLoadingId === o.id ? 'Detecting GPS...' : 'Capture My GPS'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateDraft(o.id, {
+                            lat: '29.801500',
+                            lng: '76.399800',
+                            note: draft.note || 'At Pawan Karyana Store, Main Bazaar Kaithal',
+                          })
+                        }
+                        className="h-8 rounded-lg border border-slate-300 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                      >
+                        Store Pin (Kaithal)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleAutoLiveWatch(o.id)}
+                        className={`h-8 rounded-lg px-2.5 text-[11px] font-semibold ${
+                          watchOrderId === o.id
+                            ? 'bg-emerald-600 text-white'
+                            : 'border border-emerald-300 bg-white text-emerald-700 hover:bg-emerald-50'
+                        }`}
+                      >
+                        {watchOrderId === o.id ? 'Live GPS ON (Stop)' : 'Live GPS Auto-Track'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+                    <input
+                      type="text"
+                      value={draft.name}
+                      onChange={(e) => updateDraft(o.id, { name: e.target.value })}
+                      placeholder="Partner Name (e.g. Ramesh)"
+                      className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                    />
+                    <input
+                      type="tel"
+                      maxLength={10}
+                      value={draft.phone}
+                      onChange={(e) => updateDraft(o.id, { phone: e.target.value.replace(/\D/g, '') })}
+                      placeholder="Partner Phone (10 digits)"
+                      className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 font-mono text-xs"
+                    />
+                    <input
+                      type="text"
+                      value={draft.note}
+                      onChange={(e) => updateDraft(o.id, { note: e.target.value })}
+                      placeholder="Live location note (e.g. Near Pehowa Chowk)"
+                      className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs sm:col-span-2"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <input
+                      type="text"
+                      value={draft.lat}
+                      onChange={(e) => updateDraft(o.id, { lat: e.target.value })}
+                      placeholder="Partner Lat (e.g. 29.8015)"
+                      className="h-8 w-36 rounded border border-slate-300 bg-white px-2 font-mono text-[11px]"
+                    />
+                    <input
+                      type="text"
+                      value={draft.lng}
+                      onChange={(e) => updateDraft(o.id, { lng: e.target.value })}
+                      placeholder="Partner Lng (e.g. 76.3998)"
+                      className="h-8 w-36 rounded border border-slate-300 bg-white px-2 font-mono text-[11px]"
+                    />
+                    <label className="flex items-center gap-1.5 text-[11px] font-medium text-slate-700">
+                      <input
+                        type="checkbox"
+                        checked={draft.markOut}
+                        onChange={(e) => updateDraft(o.id, { markOut: e.target.checked })}
+                      />
+                      <span>Set stage &ldquo;Out for Delivery&rdquo;</span>
+                    </label>
+                    <button
+                      type="button"
+                      disabled={savingLocId === o.id}
+                      onClick={() => saveDeliveryPartnerLocation(o.id)}
+                      className="ml-auto h-8 rounded-lg bg-slate-900 px-3 text-[11px] font-semibold text-white hover:bg-slate-800 disabled:bg-slate-400"
+                    >
+                      {savingLocId === o.id ? 'Sharing...' : 'Save & Share Partner Location'}
+                    </button>
+                  </div>
+
+                  {feedbackMap[o.id] && (
+                    <p className="text-[11px] font-semibold text-blue-800">{feedbackMap[o.id]}</p>
+                  )}
+
+                  {typeof o.delivery_partner_lat === 'number' && typeof o.delivery_partner_lng === 'number' && (
+                    <LiveLocationPreview
+                      title={`Active Partner Pin: ${o.delivery_partner_name || 'Delivery Partner'}`}
+                      lat={o.delivery_partner_lat}
+                      lng={o.delivery_partner_lng}
+                      subtitle={
+                        [
+                          o.delivery_partner_location_note,
+                          o.delivery_partner_updated_at ? `Updated ${o.delivery_partner_updated_at}` : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ') || undefined
+                      }
+                      otherLat={o.customer_lat}
+                      otherLng={o.customer_lng}
+                      otherLabel="Customer"
+                      heightClass="h-36"
+                    />
+                  )}
+                </div>
+
+                {/* Order Stage & Payment Controls */}
+                <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
+                  <span className="text-xs font-semibold text-slate-600">Order Stage:</span>
+                  <select
+                    value={o.order_status}
+                    onChange={(e) => updateOrder(o.id, e.target.value)}
+                    className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-900"
+                  >
+                    {statuses.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+
+                  <span className="ml-2 text-xs font-semibold text-slate-600">Payment:</span>
+                  <select
+                    value={o.payment_status}
+                    onChange={(e) => updateOrder(o.id, o.order_status, e.target.value)}
+                    className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-900"
+                  >
+                    {['Pending', 'Paid', 'Failed', 'Refund Initiated', 'Refunded'].map((ps) => (
+                      <option key={ps} value={ps}>
+                        {ps}
+                      </option>
+                    ))}
+                  </select>
+                  {o.payment_method === 'UPI_DIRECT' && o.payment_status === 'Pending' && (
+                    <button
+                      type="button"
+                      onClick={() => updateOrder(o.id, o.order_status === 'Pending' ? 'Accepted' : o.order_status, 'Paid')}
+                      className="h-9 rounded-lg bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700"
+                    >
+                      Verify FamPay &amp; Mark Paid
+                    </button>
+                  )}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

@@ -325,7 +325,12 @@ export default function App() {
         )}
 
         {currentPage === 'track-order' && (
-          <OrderTrackingPage initialOrderNumber={trackOrderNumber} storeInfo={storeInfo} />
+          <OrderTrackingPage
+            initialOrderNumber={trackOrderNumber}
+            storeInfo={storeInfo}
+            user={user}
+            token={token}
+          />
         )}
 
         {currentPage === 'offers' && (

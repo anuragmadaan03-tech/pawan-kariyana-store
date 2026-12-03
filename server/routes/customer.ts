@@ -137,7 +137,7 @@ customerRouter.post('/customer/wishlist/toggle', requireAuth, (req: AuthedReques
 
 customerRouter.post('/orders/place', optionalAuth, async (req: AuthedRequest, res) => {
   const liveStatus = computeStoreLiveStatus();
-  if (!liveStatus.isOpenForOrders) {
+  if (!liveStatus.isOpenForOrders && !liveStatus.reason.startsWith('Store hours are')) {
     res.status(400).json({
       error: `Store is currently closed. ${liveStatus.reason} ${liveStatus.nextOpeningText}`,
     });
@@ -154,6 +154,10 @@ customerRouter.post('/orders/place', optionalAuth, async (req: AuthedRequest, re
     locality,
     paymentMethod,
     notes,
+    deliveryInstructions,
+    customerLat,
+    customerLng,
+    customerLocationNote,
   } = req.body || {};
 
   const cleanName = String(customerName || req.user?.name || '').trim();
@@ -162,6 +166,27 @@ customerRouter.post('/orders/place', optionalAuth, async (req: AuthedRequest, re
   const cleanPin = String(pincode || '').trim();
   const cleanLocality = String(locality || '').trim();
   const cleanMethod = paymentMethod === 'COD' ? 'COD' : 'UPI_DIRECT';
+  const cleanNotes = String(notes || '').trim().slice(0, 400);
+  const cleanInstructions = String(deliveryInstructions || cleanNotes || '').trim().slice(0, 500);
+  const cleanLocationNote = String(customerLocationNote || '').trim().slice(0, 300);
+
+  const parsedLat = Number(customerLat);
+  const parsedLng = Number(customerLng);
+  const hasCoords =
+    customerLat !== null &&
+    customerLat !== undefined &&
+    customerLat !== '' &&
+    customerLng !== null &&
+    customerLng !== undefined &&
+    customerLng !== '' &&
+    Number.isFinite(parsedLat) &&
+    Number.isFinite(parsedLng) &&
+    parsedLat >= -90 &&
+    parsedLat <= 90 &&
+    parsedLng >= -180 &&
+    parsedLng <= 180;
+  const cleanCustLat = hasCoords ? Number(parsedLat.toFixed(6)) : null;
+  const cleanCustLng = hasCoords ? Number(parsedLng.toFixed(6)) : null;
 
   if (cleanName.length < 2 || cleanPhone.length !== 10 || cleanAddr.length < 6 || cleanPin.length !== 6) {
     res.status(400).json({ error: 'Please complete your name, 10-digit mobile number, full address, and 6-digit PIN code.' });
@@ -195,8 +220,9 @@ customerRouter.post('/orders/place', optionalAuth, async (req: AuthedRequest, re
           `INSERT INTO orders (
             order_number, invoice_number, user_id, customer_name, customer_phone,
             delivery_address, pincode, locality, subtotal, discount_amount, gst_amount,
-            delivery_charge, total_amount, coupon_code, payment_method, payment_status, order_status, notes
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, ?)`
+            delivery_charge, total_amount, coupon_code, payment_method, payment_status, order_status,
+            notes, delivery_instructions, customer_lat, customer_lng, customer_location_note
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, ?, ?, ?, ?, ?)`
         )
         .run(
           orderNumber,
@@ -215,7 +241,11 @@ customerRouter.post('/orders/place', optionalAuth, async (req: AuthedRequest, re
           quote.appliedCoupon || '',
           cleanMethod,
           initialOrderStatus,
-          String(notes || '').trim()
+          cleanNotes || cleanInstructions,
+          cleanInstructions,
+          cleanCustLat,
+          cleanCustLng,
+          cleanLocationNote
         );
 
       const createdOrderId = Number(ins.lastInsertRowid);
@@ -254,11 +284,17 @@ customerRouter.post('/orders/place', optionalAuth, async (req: AuthedRequest, re
     })();
 
     if (cleanMethod === 'COD') {
+      const extraBits = [
+        cleanInstructions ? `Note: ${cleanInstructions}` : '',
+        cleanCustLat !== null && cleanCustLng !== null ? 'Live GPS attached' : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
       await dispatchNotification({
         recipientRole: 'owner',
         type: 'new_order',
         title: `New COD Order ${orderNumber}`,
-        message: `${cleanName} (${cleanPhone}) ordered ₹${quote.grandTotal} · PIN ${cleanPin}`,
+        message: `${cleanName} (${cleanPhone}) ordered ₹${quote.grandTotal} · PIN ${cleanPin}${extraBits ? ` · ${extraBits}` : ''}`,
       });
       await dispatchNotification({
         recipientRole: 'customer',
@@ -377,6 +413,97 @@ customerRouter.get('/orders/track/:orderNumber', (req, res) => {
   const items = db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(Number(order.id));
   const storeSettings = db.prepare('SELECT store_name, address, phone, gstin, upi_id FROM store_settings WHERE id = 1').get();
   res.json({ order: { ...order, items }, storeSettings });
+});
+
+customerRouter.put('/orders/track/:orderNumber/customer-location', optionalAuth, async (req: AuthedRequest, res) => {
+  const orderNum = String(req.params.orderNumber || '').trim().toUpperCase();
+  const { customerPhone, customerLat, customerLng, customerLocationNote, deliveryInstructions } = req.body || {};
+
+  const order = db.prepare('SELECT * FROM orders WHERE UPPER(order_number) = ?').get(orderNum) as
+    | {
+        id: number;
+        order_number: string;
+        user_id: number | null;
+        customer_name: string;
+        customer_phone: string;
+        order_status: string;
+        customer_location_note: string;
+        delivery_instructions: string;
+      }
+    | undefined;
+
+  if (!order) {
+    res.status(404).json({ error: `No order found with number ${orderNum}.` });
+    return;
+  }
+
+  const cleanPhone = String(customerPhone || '').replace(/\D/g, '').slice(-10);
+  const ownsOrder =
+    (req.user && (req.user.id === order.user_id || req.user.phone === order.customer_phone)) ||
+    (cleanPhone.length === 10 && cleanPhone === order.customer_phone);
+
+  if (!ownsOrder) {
+    res.status(403).json({ error: 'Please enter the 10-digit customer mobile number on this order to update live location.' });
+    return;
+  }
+
+  if (order.order_status === 'Cancelled' || order.order_status === 'Delivered') {
+    res.status(400).json({ error: `Cannot update live location for a ${order.order_status.toLowerCase()} order.` });
+    return;
+  }
+
+  const parsedLat = Number(customerLat);
+  const parsedLng = Number(customerLng);
+  const hasCoords =
+    customerLat !== null &&
+    customerLat !== undefined &&
+    customerLat !== '' &&
+    customerLng !== null &&
+    customerLng !== undefined &&
+    customerLng !== '' &&
+    Number.isFinite(parsedLat) &&
+    Number.isFinite(parsedLng) &&
+    parsedLat >= -90 &&
+    parsedLat <= 90 &&
+    parsedLng >= -180 &&
+    parsedLng <= 180;
+
+  const nextNote =
+    customerLocationNote !== undefined ? String(customerLocationNote).trim().slice(0, 300) : order.customer_location_note;
+  const nextInstructions =
+    deliveryInstructions !== undefined ? String(deliveryInstructions).trim().slice(0, 500) : order.delivery_instructions;
+
+  db.prepare(
+    `UPDATE orders
+     SET customer_lat = COALESCE(?, customer_lat),
+         customer_lng = COALESCE(?, customer_lng),
+         customer_location_note = ?,
+         delivery_instructions = ?,
+         notes = CASE WHEN ? != '' THEN ? ELSE notes END,
+         updated_at = datetime('now')
+     WHERE id = ?`
+  ).run(
+    hasCoords ? Number(parsedLat.toFixed(6)) : null,
+    hasCoords ? Number(parsedLng.toFixed(6)) : null,
+    nextNote,
+    nextInstructions,
+    nextInstructions,
+    nextInstructions,
+    order.id
+  );
+
+  if (hasCoords) {
+    await dispatchNotification({
+      recipientRole: 'owner',
+      type: 'customer_location',
+      title: `Customer Live GPS Updated · ${order.order_number}`,
+      message: `${order.customer_name} (${order.customer_phone}) shared live location${nextNote ? `: ${nextNote}` : ''}.`,
+    });
+  }
+
+  const updated = db.prepare('SELECT * FROM orders WHERE id = ?').get(order.id);
+  const items = db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(order.id);
+  res.json({ order: { ...(updated as object), items } });
 });
 
 customerRouter.get('/customer/payments', requireAuth, (req: AuthedRequest, res) => {

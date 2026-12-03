@@ -83,7 +83,17 @@ function buildInvoiceDoc(order: Order, store?: Partial<StoreSettings>): jsPDF {
     );
   }
 
-  y += Math.max(addrLines.length * 14, 28) + 16;
+  y += Math.max(addrLines.length * 14, 28) + 8;
+
+  const instrText = order.delivery_instructions || order.notes;
+  if (instrText) {
+    const instrLines = doc.splitTextToSize(`Instructions: ${instrText}`, pageWidth - 80);
+    doc.setFontSize(9);
+    doc.text(instrLines, 40, y);
+    y += instrLines.length * 12 + 6;
+  } else {
+    y += 8;
+  }
 
   // Table header
   doc.setFillColor(241, 245, 249);

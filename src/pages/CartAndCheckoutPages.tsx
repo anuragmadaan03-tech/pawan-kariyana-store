@@ -4,7 +4,10 @@ import {
   Copy,
   Download,
   ExternalLink,
+  LocateFixed,
+  MapPin,
   Minus,
+  PhoneCall,
   Plus,
   Printer,
   ShieldCheck,
@@ -14,6 +17,7 @@ import {
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { useEffect, useState } from 'react';
+import { LiveLocationPreview, requestCurrentGpsLocation } from '../components/LiveLocationMap.tsx';
 import { ProductVisual } from '../components/ProductVisual.tsx';
 import { apiRequest } from '../lib/api.ts';
 import { downloadOrderInvoicePdf, printOrderInvoicePdf } from '../lib/invoicePdf.ts';
@@ -316,19 +320,48 @@ export function CartPage({
               </div>
             )}
 
-            <button
-              type="button"
-              disabled={
-                !quote ||
-                quote.errors.length > 0 ||
-                !quote.deliveryEligible ||
-                (live ? !live.isOpenForOrders : false)
-              }
-              onClick={() => onNavigate('checkout')}
-              className="mt-5 h-11 w-full rounded-lg bg-blue-700 text-sm font-semibold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-300"
-            >
-              Proceed to Checkout
-            </button>
+            {(() => {
+              const ownerHardClosed = live
+                ? !live.isOpenForOrders && !live.reason.startsWith('Store hours are')
+                : false;
+              const afterHoursOnly = live
+                ? !live.isOpenForOrders && live.reason.startsWith('Store hours are')
+                : false;
+              const disabledReason =
+                quote && quote.errors.length > 0
+                  ? quote.errors[0]
+                  : quote && !quote.deliveryEligible
+                    ? quote.deliveryAreaMessage || 'Delivery is unavailable for this PIN code.'
+                    : ownerHardClosed
+                      ? `${live?.reason || 'Store is currently closed.'} ${live?.nextOpeningText || ''}`.trim()
+                      : '';
+              const isDisabled = Boolean(disabledReason);
+
+              return (
+                <>
+                  <button
+                    type="button"
+                    disabled={isDisabled}
+                    onClick={() => onNavigate('checkout')}
+                    className="mt-5 h-11 w-full rounded-lg bg-blue-700 px-3 text-sm font-semibold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600"
+                  >
+                    {ownerHardClosed
+                      ? `Store Closed · ${live?.nextOpeningText || 'Check Store Hours'}`
+                      : 'Proceed to Checkout'}
+                  </button>
+                  {disabledReason && (
+                    <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs font-medium text-amber-900">
+                      {disabledReason}
+                    </p>
+                  )}
+                  {afterHoursOnly && !disabledReason && (
+                    <p className="mt-2 rounded-lg border border-blue-200 bg-blue-50 p-2.5 text-xs font-medium text-blue-900">
+                      Outside daily shop hours ({live?.reason}). You can still proceed to checkout to schedule delivery for the next opening slot.
+                    </p>
+                  )}
+                </>
+              );
+            })()}
           </div>
         </aside>
       </div>
@@ -365,7 +398,12 @@ export function CheckoutPage({
   const [phone, setPhone] = useState(user?.phone || '');
   const [street, setStreet] = useState('');
   const [locality, setLocality] = useState('Model Town, Kaithal');
-  const [notes, setNotes] = useState('');
+  const [deliveryInstructions, setDeliveryInstructions] = useState('');
+  const [customerLat, setCustomerLat] = useState<number | null>(null);
+  const [customerLng, setCustomerLng] = useState<number | null>(null);
+  const [customerLocationNote, setCustomerLocationNote] = useState('');
+  const [gpsLoading, setGpsLoading] = useState(false);
+  const [gpsError, setGpsError] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<'UPI_DIRECT' | 'COD'>('UPI_DIRECT');
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -409,6 +447,20 @@ export function CheckoutPage({
     }
   }, [token]);
 
+  const upiDeepLink = pendingOrder
+    ? `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent('Pawan Karyana Store')}&am=${pendingOrder.total_amount.toFixed(2)}&cu=INR&tn=${encodeURIComponent(pendingOrder.order_number)}`
+    : '';
+
+  useEffect(() => {
+    if (!upiDeepLink) {
+      setUpiQrDataUrl('');
+      return;
+    }
+    QRCode.toDataURL(upiDeepLink, { width: 210, margin: 1 })
+      .then((url) => setUpiQrDataUrl(url))
+      .catch(() => setUpiQrDataUrl(''));
+  }, [upiDeepLink]);
+
   if (confirmedOrder) {
     return (
       <main className="mx-auto max-w-3xl px-4 py-10 sm:px-6">
@@ -435,20 +487,38 @@ export function CheckoutPage({
               <p className="font-bold text-slate-900">₹{confirmedOrder.total_amount.toFixed(2)}</p>
             </div>
             <div>
+              <p className="text-xs text-slate-500">Contact Number</p>
+              <p className="font-mono font-semibold text-slate-900">+91 {confirmedOrder.customer_phone}</p>
+            </div>
+            <div>
               <p className="text-xs text-slate-500">Payment Method</p>
               <p className="font-semibold text-slate-900">
                 {confirmedOrder.payment_method === 'UPI_DIRECT' ? `FamPay UPI (${upiId})` : confirmedOrder.payment_method}
               </p>
             </div>
             <div>
-              <p className="text-xs text-slate-500">Payment Status</p>
-              <p className="font-semibold text-blue-700">{confirmedOrder.payment_status}</p>
-            </div>
-            <div>
               <p className="text-xs text-slate-500">Order Status</p>
               <p className="font-semibold text-slate-900">{confirmedOrder.order_status}</p>
             </div>
           </div>
+
+          {(confirmedOrder.delivery_instructions || confirmedOrder.notes) && (
+            <div className="mt-4 rounded-xl border border-blue-200 bg-blue-50/70 p-3 text-xs text-blue-950">
+              <strong>Your Order Instructions:</strong> {confirmedOrder.delivery_instructions || confirmedOrder.notes}
+            </div>
+          )}
+
+          {typeof confirmedOrder.customer_lat === 'number' && typeof confirmedOrder.customer_lng === 'number' && (
+            <div className="mt-4">
+              <LiveLocationPreview
+                title="Shared Delivery Location Pin"
+                lat={confirmedOrder.customer_lat}
+                lng={confirmedOrder.customer_lng}
+                subtitle={confirmedOrder.customer_location_note || confirmedOrder.delivery_address}
+                heightClass="h-40"
+              />
+            </div>
+          )}
 
           <div className="mt-6 flex flex-wrap gap-3">
             <button
@@ -496,6 +566,23 @@ export function CheckoutPage({
     );
   }
 
+  async function handleShareCustomerGps() {
+    setGpsError('');
+    setGpsLoading(true);
+    try {
+      const point = await requestCurrentGpsLocation();
+      setCustomerLat(point.lat);
+      setCustomerLng(point.lng);
+      if (point.address) {
+        setCustomerLocationNote(point.address);
+      }
+    } catch (err) {
+      setGpsError(err instanceof Error ? err.message : 'Could not detect GPS location.');
+    } finally {
+      setGpsLoading(false);
+    }
+  }
+
   async function handlePlaceOrder(e: React.FormEvent) {
     e.preventDefault();
     setErrorMsg('');
@@ -513,7 +600,11 @@ export function CheckoutPage({
           pincode,
           locality,
           paymentMethod,
-          notes,
+          notes: deliveryInstructions,
+          deliveryInstructions,
+          customerLat,
+          customerLng,
+          customerLocationNote,
         },
       });
 
@@ -553,23 +644,27 @@ export function CheckoutPage({
     }
   }
 
-  const upiDeepLink = pendingOrder
-    ? `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent('Pawan Karyana Store')}&am=${pendingOrder.total_amount.toFixed(2)}&cu=INR&tn=${encodeURIComponent(pendingOrder.order_number)}`
-    : '';
-
-  useEffect(() => {
-    if (!upiDeepLink) {
-      setUpiQrDataUrl('');
-      return;
-    }
-    QRCode.toDataURL(upiDeepLink, { width: 210, margin: 1 })
-      .then((url) => setUpiQrDataUrl(url))
-      .catch(() => setUpiQrDataUrl(''));
-  }, [upiDeepLink]);
+  const live = storeInfo?.liveStatus;
 
   return (
     <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
-      <h1 className="font-display text-2xl font-bold text-slate-900 sm:text-3xl">Checkout & FamPay Payment</h1>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="font-display text-2xl font-bold text-slate-900 sm:text-3xl">Checkout &amp; FamPay Payment</h1>
+        <button
+          type="button"
+          onClick={() => onNavigate('cart')}
+          className="text-xs font-semibold text-blue-700 hover:underline"
+        >
+          ← Back to Cart
+        </button>
+      </div>
+
+      {live && !live.isOpenForOrders && (
+        <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
+          <p className="font-semibold">Store Hours Notice: {live.reason}</p>
+          <p className="mt-0.5">{live.nextOpeningText}</p>
+        </div>
+      )}
 
       {/* FamPay UPI (9817041116@fam) Confirmation Modal */}
       {pendingOrder && paymentMethod === 'UPI_DIRECT' && (
@@ -688,9 +783,9 @@ export function CheckoutPage({
             </div>
           )}
 
-          {/* Delivery Details */}
+          {/* Delivery, Contact & Live Location Details */}
           <div className="rounded-xl border border-slate-200 bg-white p-6">
-            <h2 className="font-display text-lg font-bold text-slate-900">1. Delivery Details</h2>
+            <h2 className="font-display text-lg font-bold text-slate-900">1. Contact, Address &amp; Order Instructions</h2>
             <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
                 <label className="block text-xs font-semibold text-slate-700">Customer Name *</label>
@@ -703,7 +798,10 @@ export function CheckoutPage({
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700">10-Digit Mobile *</label>
+                <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                  <PhoneCall className="h-3.5 w-3.5 text-blue-700" />
+                  <span>Customer Contact Number (10-Digit Mobile) *</span>
+                </label>
                 <input
                   type="tel"
                   required
@@ -713,10 +811,13 @@ export function CheckoutPage({
                   placeholder="9817041116"
                   className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 font-mono text-sm focus:border-blue-600 focus:outline-none"
                 />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Store owner &amp; delivery partner will call/WhatsApp on this number.
+                </p>
               </div>
               <div className="sm:col-span-2">
                 <label className="block text-xs font-semibold text-slate-700">
-                  House / Shop No., Street & Landmark *
+                  House / Shop No., Street &amp; Landmark *
                 </label>
                 <input
                   type="text"
@@ -750,15 +851,84 @@ export function CheckoutPage({
                 />
               </div>
               <div className="sm:col-span-2">
-                <label className="block text-xs font-semibold text-slate-700">Delivery Note (Optional)</label>
-                <input
-                  type="text"
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  placeholder="Call on arrival / leave at gate"
-                  className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm focus:border-blue-600 focus:outline-none"
+                <label className="block text-xs font-semibold text-slate-700">
+                  Order &amp; Delivery Instructions (For Store Owner &amp; Delivery Partner)
+                </label>
+                <textarea
+                  rows={2}
+                  value={deliveryInstructions}
+                  onChange={(e) => setDeliveryInstructions(e.target.value)}
+                  placeholder="e.g. Call before reaching gate, ring bell twice, pack oil & atta separately..."
+                  className="mt-1 w-full rounded-lg border border-slate-300 p-3 text-sm focus:border-blue-600 focus:outline-none"
                 />
               </div>
+            </div>
+
+            {/* Two-Way Live Location Sharing Box */}
+            <div className="mt-5 rounded-xl border border-blue-200 bg-blue-50/50 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
+                    <MapPin className="h-4 w-4 text-blue-700" />
+                    <span>Live GPS Location &amp; Address (Two-Way Live Tracking)</span>
+                  </p>
+                  <p className="text-xs text-slate-600">
+                    Share your live GPS pin so store &amp; delivery partner find you easily — and you can track the delivery partner live after placing the order.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={gpsLoading}
+                    onClick={handleShareCustomerGps}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-700 px-3.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:bg-blue-400"
+                  >
+                    <LocateFixed className="h-3.5 w-3.5" />
+                    <span>{gpsLoading ? 'Detecting GPS...' : customerLat !== null ? 'Refresh Live GPS' : 'Share Live GPS'}</span>
+                  </button>
+                  {customerLat !== null && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomerLat(null);
+                        setCustomerLng(null);
+                      }}
+                      className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Live Address / GPS Landmark Note
+                </label>
+                <input
+                  type="text"
+                  value={customerLocationNote}
+                  onChange={(e) => setCustomerLocationNote(e.target.value)}
+                  placeholder="Auto-filled from GPS or type exact gate / gali / shop landmark"
+                  className="mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-xs focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+
+              {gpsError && (
+                <p className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">
+                  {gpsError}
+                </p>
+              )}
+
+              {customerLat !== null && customerLng !== null && (
+                <LiveLocationPreview
+                  title="Your Live Delivery Pin (Visible to Store & Delivery Partner)"
+                  lat={customerLat}
+                  lng={customerLng}
+                  subtitle={customerLocationNote || `${street} ${locality}`.trim()}
+                  heightClass="h-44"
+                />
+              )}
             </div>
           </div>
 

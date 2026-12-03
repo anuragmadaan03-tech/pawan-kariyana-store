@@ -848,6 +848,103 @@ ownerRouter.put('/owner/orders/:id/status', async (req: AuthedRequest, res) => {
   res.json({ order: { ...(updated as object), items } });
 });
 
+ownerRouter.put('/owner/orders/:id/delivery-partner', async (req: AuthedRequest, res) => {
+  const id = Number(req.params.id);
+  const {
+    deliveryPartnerName,
+    deliveryPartnerPhone,
+    deliveryPartnerLat,
+    deliveryPartnerLng,
+    deliveryPartnerLocationNote,
+    markOutForDelivery,
+    notifyCustomer,
+  } = req.body || {};
+
+  const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(id) as
+    | {
+        id: number;
+        order_number: string;
+        user_id: number | null;
+        customer_phone: string;
+        order_status: string;
+        delivery_partner_name: string;
+        delivery_partner_phone: string;
+        delivery_partner_lat: number | null;
+        delivery_partner_lng: number | null;
+      }
+    | undefined;
+
+  if (!order) {
+    res.status(404).json({ error: 'Order not found.' });
+    return;
+  }
+
+  const cleanPartnerName = String(deliveryPartnerName ?? order.delivery_partner_name ?? '').trim().slice(0, 100);
+  const cleanPartnerPhone = String(deliveryPartnerPhone ?? order.delivery_partner_phone ?? '')
+    .replace(/\D/g, '')
+    .slice(-10);
+  const cleanPartnerNote = String(deliveryPartnerLocationNote ?? '').trim().slice(0, 300);
+
+  const parsedLat = Number(deliveryPartnerLat);
+  const parsedLng = Number(deliveryPartnerLng);
+  const hasCoords =
+    deliveryPartnerLat !== null &&
+    deliveryPartnerLat !== undefined &&
+    deliveryPartnerLat !== '' &&
+    deliveryPartnerLng !== null &&
+    deliveryPartnerLng !== undefined &&
+    deliveryPartnerLng !== '' &&
+    Number.isFinite(parsedLat) &&
+    Number.isFinite(parsedLng) &&
+    parsedLat >= -90 &&
+    parsedLat <= 90 &&
+    parsedLng >= -180 &&
+    parsedLng <= 180;
+
+  const nextLat = hasCoords ? Number(parsedLat.toFixed(6)) : order.delivery_partner_lat;
+  const nextLng = hasCoords ? Number(parsedLng.toFixed(6)) : order.delivery_partner_lng;
+  const shouldMarkOut =
+    markOutForDelivery === true && order.order_status !== 'Delivered' && order.order_status !== 'Cancelled';
+  const nextStatus = shouldMarkOut ? 'Out for Delivery' : order.order_status;
+
+  db.prepare(
+    `UPDATE orders
+     SET delivery_partner_name = ?,
+         delivery_partner_phone = ?,
+         delivery_partner_lat = ?,
+         delivery_partner_lng = ?,
+         delivery_partner_location_note = ?,
+         delivery_partner_updated_at = datetime('now'),
+         order_status = ?,
+         updated_at = datetime('now')
+     WHERE id = ?`
+  ).run(cleanPartnerName, cleanPartnerPhone, nextLat, nextLng, cleanPartnerNote, nextStatus, id);
+
+  if (notifyCustomer !== false && (shouldMarkOut || cleanPartnerName || hasCoords)) {
+    await dispatchNotification({
+      recipientRole: 'customer',
+      userId: order.user_id,
+      type: 'delivery_live_location',
+      title: `Live Delivery Update · ${order.order_number}`,
+      message: `${cleanPartnerName || 'Delivery Partner'}${cleanPartnerPhone ? ` (${cleanPartnerPhone})` : ''} ${shouldMarkOut ? 'is Out for Delivery' : 'updated live location'}${cleanPartnerNote ? ` — ${cleanPartnerNote}` : ''}. Track live on website.`,
+      phoneForWhatsApp: order.customer_phone,
+    });
+  }
+
+  logAudit(
+    'owner',
+    req.user!.name,
+    'UPDATE_DELIVERY_LOCATION',
+    'order',
+    order.order_number,
+    `partner=${cleanPartnerName || 'N/A'}, coords=${nextLat ?? ''},${nextLng ?? ''}`
+  );
+
+  const updated = db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
+  const items = db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(id);
+  res.json({ order: { ...(updated as object), items } });
+});
+
 // Delivery settings & areas
 ownerRouter.get('/owner/delivery', (_req, res) => {
   const settings = db.prepare('SELECT * FROM delivery_settings WHERE id = 1').get();

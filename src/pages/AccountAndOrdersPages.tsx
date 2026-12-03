@@ -1,5 +1,21 @@
-import { Bell, Download, Heart, LogOut, MapPin, Package, Printer, Search, Trash2, Truck } from 'lucide-react';
+import {
+  Bell,
+  Download,
+  Heart,
+  LocateFixed,
+  LogOut,
+  MapPin,
+  MessageCircle,
+  Package,
+  PhoneCall,
+  Printer,
+  RefreshCw,
+  Search,
+  Trash2,
+  Truck,
+} from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { LiveLocationPreview, requestCurrentGpsLocation } from '../components/LiveLocationMap.tsx';
 import { ProductCard } from '../components/ProductCard.tsx';
 import { apiRequest } from '../lib/api.ts';
 import { downloadOrderInvoicePdf, printOrderInvoicePdf } from '../lib/invoicePdf.ts';
@@ -426,59 +442,96 @@ function OrdersListView({
 
   return (
     <div className="space-y-4">
-      {orders.map((order) => (
-        <div key={order.id} className="rounded-xl border border-slate-200 bg-white p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
-            <div>
-              <p className="font-mono text-sm font-bold text-slate-900">{order.order_number}</p>
-              <p className="text-xs text-slate-500">
-                {new Date(order.created_at).toLocaleString('en-IN')} · {order.payment_method} ({order.payment_status})
-              </p>
+      {orders.map((order) => {
+        const instructions = order.delivery_instructions || order.notes;
+        const hasPartnerInfo =
+          Boolean(order.delivery_partner_name) ||
+          Boolean(order.delivery_partner_phone) ||
+          (typeof order.delivery_partner_lat === 'number' && typeof order.delivery_partner_lng === 'number');
+        return (
+          <div key={order.id} className="rounded-xl border border-slate-200 bg-white p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+              <div>
+                <p className="font-mono text-sm font-bold text-slate-900">{order.order_number}</p>
+                <p className="text-xs text-slate-500">
+                  {new Date(order.created_at).toLocaleString('en-IN')} · {order.payment_method} ({order.payment_status})
+                </p>
+                <p className="mt-1 text-xs text-slate-600">
+                  Contact: <span className="font-mono font-semibold">+91 {order.customer_phone}</span> ·{' '}
+                  {order.delivery_address}, {order.pincode}
+                </p>
+              </div>
+              <div className="flex items-center gap-3">
+                <span className="text-xs font-bold text-blue-700 uppercase">{order.order_status}</span>
+                <span className="font-mono text-base font-extrabold text-slate-900 tabular-nums">
+                  ₹{order.total_amount.toFixed(2)}
+                </span>
+              </div>
             </div>
-            <div className="flex items-center gap-3">
-              <span className="text-xs font-bold text-blue-700 uppercase">{order.order_status}</span>
-              <span className="font-mono text-base font-extrabold text-slate-900 tabular-nums">
-                ₹{order.total_amount.toFixed(2)}
-              </span>
+
+            {instructions && (
+              <p className="rounded-lg border border-blue-100 bg-blue-50/70 px-3 py-2 text-xs text-blue-950">
+                <strong>Order Instructions:</strong> {instructions}
+              </p>
+            )}
+
+            {hasPartnerInfo && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-950">
+                <span>
+                  <Truck className="mr-1 inline h-3.5 w-3.5 text-emerald-700" />
+                  <strong>Delivery Partner:</strong> {order.delivery_partner_name || 'Assigned'}{' '}
+                  {order.delivery_partner_phone ? `(+91 ${order.delivery_partner_phone})` : ''}
+                  {order.delivery_partner_location_note ? ` · ${order.delivery_partner_location_note}` : ''}
+                </span>
+                {order.delivery_partner_phone && (
+                  <a
+                    href={`tel:+91${order.delivery_partner_phone}`}
+                    className="inline-flex items-center gap-1 rounded bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white"
+                  >
+                    <PhoneCall className="h-3 w-3" />
+                    <span>Call Partner</span>
+                  </a>
+                )}
+              </div>
+            )}
+
+            <div className="space-y-1 text-sm text-slate-700">
+              {(order.items || []).map((it) => (
+                <p key={it.id}>
+                  {it.product_name} ({it.weight_label}) × {it.quantity} — ₹{it.line_total.toFixed(2)}
+                </p>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => downloadOrderInvoicePdf(order, storeInfo?.liveStatus?.settings)}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-700 px-3.5 text-xs font-semibold text-white hover:bg-blue-800"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>PDF Invoice</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => printOrderInvoicePdf(order, storeInfo?.liveStatus?.settings)}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-300 px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <Printer className="h-3.5 w-3.5" />
+                <span>Print</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('track-order', { trackNumber: order.order_number })}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3.5 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+              >
+                <Truck className="h-3.5 w-3.5" />
+                <span>Track Live Location</span>
+              </button>
             </div>
           </div>
-
-          <div className="mt-3 space-y-1 text-sm text-slate-700">
-            {(order.items || []).map((it) => (
-              <p key={it.id}>
-                {it.product_name} ({it.weight_label}) × {it.quantity} — ₹{it.line_total.toFixed(2)}
-              </p>
-            ))}
-          </div>
-
-          <div className="mt-4 flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => downloadOrderInvoicePdf(order, storeInfo?.liveStatus?.settings)}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-700 px-3.5 text-xs font-semibold text-white hover:bg-blue-800"
-            >
-              <Download className="h-3.5 w-3.5" />
-              <span>PDF Invoice</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => printOrderInvoicePdf(order, storeInfo?.liveStatus?.settings)}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-300 px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              <Printer className="h-3.5 w-3.5" />
-              <span>Print</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('track-order', { trackNumber: order.order_number })}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3.5 text-xs font-semibold text-blue-700"
-            >
-              <Truck className="h-3.5 w-3.5" />
-              <span>Track Order</span>
-            </button>
-          </div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }
@@ -531,27 +584,44 @@ export function MyOrdersPage({
 export function OrderTrackingPage({
   initialOrderNumber,
   storeInfo,
+  user,
+  token,
 }: {
   initialOrderNumber: string;
   storeInfo: StoreInfoBundle | null;
+  user?: AuthUser | null;
+  token?: string | null;
 }) {
   const [query, setQuery] = useState(initialOrderNumber);
   const [order, setOrder] = useState<Order | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
-  async function lookup(orderNum: string) {
+  // Customer live update fields on tracking page
+  const [verifyPhone, setVerifyPhone] = useState(user?.phone || '');
+  const [custNote, setCustNote] = useState('');
+  const [custInstr, setCustInstr] = useState('');
+  const [gpsUpdating, setGpsUpdating] = useState(false);
+  const [locMsg, setLocMsg] = useState('');
+
+  async function lookup(orderNum: string, silent = false) {
     if (!orderNum.trim()) return;
-    setLoading(true);
+    if (!silent) setLoading(true);
     setError('');
     try {
       const data = await apiRequest<{ order: Order }>(`/api/orders/track/${encodeURIComponent(orderNum.trim())}`);
       setOrder(data.order);
+      if (!silent) {
+        setCustNote(data.order.customer_location_note || '');
+        setCustInstr(data.order.delivery_instructions || data.order.notes || '');
+      }
     } catch (err) {
-      setOrder(null);
-      setError(err instanceof Error ? err.message : 'Order not found.');
+      if (!silent) {
+        setOrder(null);
+        setError(err instanceof Error ? err.message : 'Order not found.');
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }
 
@@ -562,14 +632,71 @@ export function OrderTrackingPage({
     }
   }, [initialOrderNumber]);
 
+  // Live 8-second auto-refresh while order is active so customer sees delivery partner live updates
+  useEffect(() => {
+    if (!order || order.order_status === 'Delivered' || order.order_status === 'Cancelled') {
+      return;
+    }
+    const timer = setInterval(() => {
+      lookup(order.order_number, true).catch(() => {});
+    }, 8000);
+    return () => clearInterval(timer);
+  }, [order?.order_number, order?.order_status]);
+
+  async function handleCustomerShareLiveGps(withGps: boolean) {
+    if (!order) return;
+    setLocMsg('');
+    setGpsUpdating(true);
+    try {
+      let lat: number | null = order.customer_lat ?? null;
+      let lng: number | null = order.customer_lng ?? null;
+      let resolvedNote = custNote;
+
+      if (withGps) {
+        const pt = await requestCurrentGpsLocation();
+        lat = pt.lat;
+        lng = pt.lng;
+        if (pt.address && !resolvedNote) {
+          resolvedNote = pt.address;
+          setCustNote(pt.address);
+        }
+      }
+
+      const resp = await apiRequest<{ order: Order }>(
+        `/api/orders/track/${encodeURIComponent(order.order_number)}/customer-location`,
+        {
+          method: 'PUT',
+          token: token || null,
+          body: {
+            customerPhone: verifyPhone || user?.phone || '',
+            customerLat: lat,
+            customerLng: lng,
+            customerLocationNote: resolvedNote,
+            deliveryInstructions: custInstr,
+          },
+        }
+      );
+      setOrder(resp.order);
+      setLocMsg(
+        withGps
+          ? 'Your live GPS location & instructions are now visible to Pawan Karyana Store!'
+          : 'Your live address note & order instructions were updated!'
+      );
+    } catch (err) {
+      setLocMsg(err instanceof Error ? err.message : 'Unable to update live location.');
+    } finally {
+      setGpsUpdating(false);
+    }
+  }
+
   const stages = ['Pending', 'Accepted', 'Processing', 'Out for Delivery', 'Delivered'];
   const currentIdx = order ? stages.indexOf(order.order_status) : -1;
 
   return (
-    <main className="mx-auto max-w-3xl px-4 py-10 sm:px-6">
-      <h1 className="font-display text-2xl font-bold text-slate-900 sm:text-3xl">Track Your Order</h1>
+    <main className="mx-auto max-w-4xl px-4 py-10 sm:px-6">
+      <h1 className="font-display text-2xl font-bold text-slate-900 sm:text-3xl">Live Order &amp; Delivery Tracking</h1>
       <p className="mt-1 text-sm text-slate-600">
-        Enter your Pawan Karyana Store Order Number (e.g. PKS-...) for live status updates.
+        Track order stages, see your assigned delivery partner&apos;s live GPS location, and share your live drop pin.
       </p>
 
       <form
@@ -601,30 +728,56 @@ export function OrderTrackingPage({
       {error && <p className="mt-4 text-sm font-medium text-red-600">{error}</p>}
 
       {order && (
-        <div className="mt-8 rounded-2xl border border-slate-200 bg-white p-6">
+        <div className="mt-8 space-y-6 rounded-2xl border border-slate-200 bg-white p-6">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
             <div>
-              <p className="font-mono text-base font-bold text-slate-900">{order.order_number}</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="font-mono text-base font-bold text-slate-900">{order.order_number}</p>
+                {order.order_status !== 'Delivered' && order.order_status !== 'Cancelled' && (
+                  <span className="inline-flex items-center gap-1 rounded bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                    Live Auto-Refresh (8s)
+                  </span>
+                )}
+              </div>
+              <p className="mt-1 text-xs text-slate-600">
+                {order.customer_name} · Contact: <strong className="font-mono">+91 {order.customer_phone}</strong>
+              </p>
               <p className="text-xs text-slate-500">
-                {order.customer_name} · {order.delivery_address}, {order.pincode}
+                {order.delivery_address}, {order.locality} - {order.pincode}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => downloadOrderInvoicePdf(order, storeInfo?.liveStatus?.settings)}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-700 px-3.5 text-xs font-semibold text-white"
-            >
-              <Download className="h-3.5 w-3.5" />
-              <span>Download Invoice</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => lookup(order.order_number)}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-300 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>Refresh</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => downloadOrderInvoicePdf(order, storeInfo?.liveStatus?.settings)}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-700 px-3.5 text-xs font-semibold text-white"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Download Invoice</span>
+              </button>
+            </div>
           </div>
 
+          {(order.delivery_instructions || order.notes) && (
+            <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3 text-xs text-blue-950">
+              <strong>Order Instructions:</strong> {order.delivery_instructions || order.notes}
+            </div>
+          )}
+
           {order.order_status === 'Cancelled' ? (
-            <div className="mt-6 rounded-xl border border-red-200 bg-red-50 p-4 text-sm font-semibold text-red-700">
+            <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm font-semibold text-red-700">
               This order has been Cancelled. Payment status: {order.payment_status}.
             </div>
           ) : (
-            <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-5">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-5">
               {stages.map((stage, i) => {
                 const reached = i <= currentIdx;
                 return (
@@ -643,7 +796,144 @@ export function OrderTrackingPage({
             </div>
           )}
 
-          <div className="mt-6 border-t border-slate-100 pt-4 text-sm">
+          {/* Customer Sees Delivery Partner Live Location */}
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="flex items-center gap-1.5 font-display text-base font-bold text-slate-900">
+                  <Truck className="h-4 w-4 text-emerald-700" />
+                  <span>Delivery Partner Live Location</span>
+                </h2>
+                {order.delivery_partner_name || order.delivery_partner_phone ? (
+                  <p className="mt-0.5 text-xs text-slate-700">
+                    Partner: <strong>{order.delivery_partner_name || 'Pawan Store Delivery'}</strong>
+                    {order.delivery_partner_phone ? ` · +91 ${order.delivery_partner_phone}` : ''}
+                    {order.delivery_partner_updated_at ? ` · Last updated: ${order.delivery_partner_updated_at}` : ''}
+                  </p>
+                ) : (
+                  <p className="mt-0.5 text-xs text-slate-600">
+                    Delivery partner &amp; live GPS will appear here as soon as your order is dispatched.
+                  </p>
+                )}
+              </div>
+              {order.delivery_partner_phone && (
+                <div className="flex items-center gap-2">
+                  <a
+                    href={`tel:+91${order.delivery_partner_phone}`}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700"
+                  >
+                    <PhoneCall className="h-3.5 w-3.5" />
+                    <span>Call Delivery Partner</span>
+                  </a>
+                  <a
+                    href={`https://wa.me/91${order.delivery_partner_phone}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-3 text-xs font-semibold text-emerald-800 hover:bg-emerald-50"
+                  >
+                    <MessageCircle className="h-3.5 w-3.5" />
+                    <span>WhatsApp</span>
+                  </a>
+                </div>
+              )}
+            </div>
+
+            {order.delivery_partner_location_note && !(typeof order.delivery_partner_lat === 'number') && (
+              <p className="rounded-lg bg-white p-2.5 text-xs text-slate-700 border border-emerald-200">
+                <strong>Live Status:</strong> {order.delivery_partner_location_note}
+              </p>
+            )}
+
+            {typeof order.delivery_partner_lat === 'number' && typeof order.delivery_partner_lng === 'number' && (
+              <LiveLocationPreview
+                title={`Delivery Partner: ${order.delivery_partner_name || 'On the way'}`}
+                lat={order.delivery_partner_lat}
+                lng={order.delivery_partner_lng}
+                subtitle={order.delivery_partner_location_note || 'Heading toward your delivery address'}
+                otherLat={order.customer_lat}
+                otherLng={order.customer_lng}
+                otherLabel="Your Location"
+                heightClass="h-56"
+              />
+            )}
+          </div>
+
+          {/* Two-Way Customer Live Pin & Instructions Updater */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
+            <h2 className="flex items-center gap-1.5 font-display text-base font-bold text-slate-900">
+              <MapPin className="h-4 w-4 text-blue-700" />
+              <span>Your Live Delivery Address &amp; Pin (Visible to Store)</span>
+            </h2>
+
+            {typeof order.customer_lat === 'number' && typeof order.customer_lng === 'number' && (
+              <LiveLocationPreview
+                title="Your Shared Live Delivery Pin"
+                lat={order.customer_lat}
+                lng={order.customer_lng}
+                subtitle={order.customer_location_note || order.delivery_address}
+                otherLat={order.delivery_partner_lat}
+                otherLng={order.delivery_partner_lng}
+                otherLabel="Delivery Partner"
+                heightClass="h-44"
+              />
+            )}
+
+            {order.order_status !== 'Delivered' && order.order_status !== 'Cancelled' && (
+              <div className="space-y-2.5 pt-1">
+                <p className="text-xs text-slate-600">
+                  Need to update your live GPS pin or order instructions for the delivery partner?
+                </p>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {!user && (
+                    <input
+                      type="tel"
+                      maxLength={10}
+                      value={verifyPhone}
+                      onChange={(e) => setVerifyPhone(e.target.value.replace(/\D/g, ''))}
+                      placeholder="Verify 10-digit mobile on order"
+                      className="h-9 rounded-lg border border-slate-300 bg-white px-3 font-mono text-xs"
+                    />
+                  )}
+                  <input
+                    type="text"
+                    value={custNote}
+                    onChange={(e) => setCustNote(e.target.value)}
+                    placeholder="Live address landmark (e.g. Near Red Gate)"
+                    className="h-9 rounded-lg border border-slate-300 bg-white px-3 text-xs"
+                  />
+                  <input
+                    type="text"
+                    value={custInstr}
+                    onChange={(e) => setCustInstr(e.target.value)}
+                    placeholder="Update order / delivery instructions"
+                    className="h-9 rounded-lg border border-slate-300 bg-white px-3 text-xs sm:col-span-2"
+                  />
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={gpsUpdating}
+                    onClick={() => handleCustomerShareLiveGps(true)}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-700 px-3.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:bg-blue-400"
+                  >
+                    <LocateFixed className="h-3.5 w-3.5" />
+                    <span>{gpsUpdating ? 'Updating GPS...' : 'Share / Refresh My Live GPS'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={gpsUpdating}
+                    onClick={() => handleCustomerShareLiveGps(false)}
+                    className="h-9 rounded-lg border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                  >
+                    Save Instructions &amp; Address Note
+                  </button>
+                </div>
+                {locMsg && <p className="text-xs font-semibold text-blue-800">{locMsg}</p>}
+              </div>
+            )}
+          </div>
+
+          <div className="border-t border-slate-100 pt-4 text-sm">
             <p className="font-semibold text-slate-900">Items ({order.items?.length || 0})</p>
             <div className="mt-2 space-y-1 text-slate-600">
               {(order.items || []).map((it) => (

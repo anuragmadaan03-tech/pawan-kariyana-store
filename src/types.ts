@@ -242,6 +242,16 @@ export interface Order {
   razorpay_payment_id: string;
   upi_reference: string;
   notes: string;
+  delivery_instructions?: string;
+  customer_lat?: number | null;
+  customer_lng?: number | null;
+  customer_location_note?: string;
+  delivery_partner_name?: string;
+  delivery_partner_phone?: string;
+  delivery_partner_lat?: number | null;
+  delivery_partner_lng?: number | null;
+  delivery_partner_location_note?: string;
+  delivery_partner_updated_at?: string;
   created_at: string;
   updated_at: string;
   items: OrderItem[];
