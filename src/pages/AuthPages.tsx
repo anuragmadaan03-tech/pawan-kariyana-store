@@ -266,7 +266,13 @@ export function OwnerLoginPage({
       onAuthSuccess(res.user, res.token);
       onNavigate('owner-dashboard');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Invalid owner credentials.');
+      const msg = err instanceof Error ? err.message : 'Invalid owner credentials.';
+      if (msg.toLowerCase().includes('not set up yet')) {
+        setSetupRequired(true);
+        setError('No owner password is set yet — create your owner password below.');
+      } else {
+        setError(msg);
+      }
     } finally {
       setLoading(false);
     }

@@ -18,8 +18,33 @@ import type {
   StoreInfoBundle,
 } from './types.ts';
 
+function getInitialPage(): AppPage {
+  const path = window.location.pathname.replace(/^\/+|\/+$/g, '') as AppPage;
+  const validPages: AppPage[] = [
+    'home',
+    'products',
+    'categories',
+    'product-detail',
+    'cart',
+    'checkout',
+    'login',
+    'register',
+    'account',
+    'orders',
+    'track-order',
+    'offers',
+    'contact',
+    'about',
+    'privacy',
+    'terms',
+    'owner-login',
+    'owner-dashboard',
+  ];
+  return validPages.includes(path) ? path : 'home';
+}
+
 export default function App() {
-  const [currentPage, setCurrentPage] = useState<AppPage>('home');
+  const [currentPage, setCurrentPage] = useState<AppPage>(getInitialPage);
   const [selectedCategorySlug, setSelectedCategorySlug] = useState<string>('all');
   const [selectedProductId, setSelectedProductId] = useState<number>(1);
   const [trackOrderNumber, setTrackOrderNumber] = useState<string>('');
