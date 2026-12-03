@@ -1,4 +1,7 @@
+import fs from 'fs';
+import path from 'path';
 import { Router } from 'express';
+import JSZip from 'jszip';
 import { type AuthedRequest, logAudit, requireOwner } from '../auth.ts';
 import { db } from '../db.ts';
 import { analyzePurchaseInvoice } from '../services/billScanner.ts';
@@ -1156,4 +1159,60 @@ ownerRouter.get('/owner/backup', (req: AuthedRequest, res) => {
   logAudit('owner', req.user!.name, 'EXPORT_BACKUP', 'database', 'snapshot', 'Downloaded full store JSON backup');
   res.setHeader('Content-Disposition', 'attachment; filename="pawan-karyana-backup.json"');
   res.json(snapshot);
+});
+
+ownerRouter.get('/owner/export-project-zip', async (req: AuthedRequest, res) => {
+  try {
+    const rootDir = process.cwd();
+    const zip = new JSZip();
+
+    const rootFiles = [
+      'package.json',
+      'package-lock.json',
+      'render.yaml',
+      '.env.example',
+      '.gitignore',
+      'index.html',
+      'metadata.json',
+      'tsconfig.json',
+      'vite.config.ts',
+      'server.ts',
+    ];
+
+    for (const file of rootFiles) {
+      const fullPath = path.join(rootDir, file);
+      if (fs.existsSync(fullPath) && fs.statSync(fullPath).isFile()) {
+        zip.file(file, fs.readFileSync(fullPath));
+      }
+    }
+
+    const addDirToZip = (dirRelative: string) => {
+      const absDir = path.join(rootDir, dirRelative);
+      if (!fs.existsSync(absDir)) return;
+      const entries = fs.readdirSync(absDir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (entry.name.startsWith('.env') || entry.name === 'node_modules' || entry.name === 'dist') {
+          continue;
+        }
+        const relPath = path.posix.join(dirRelative.replace(/\\/g, '/'), entry.name);
+        const fullPath = path.join(absDir, entry.name);
+        if (entry.isDirectory()) {
+          addDirToZip(relPath);
+        } else if (entry.isFile() && !entry.name.endsWith('.db') && !entry.name.endsWith('.log')) {
+          zip.file(relPath, fs.readFileSync(fullPath));
+        }
+      }
+    };
+
+    addDirToZip('src');
+    addDirToZip('server');
+
+    const zipBuffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+    logAudit('owner', req.user!.name, 'EXPORT_PROJECT_ZIP', 'project', 'zip', 'Downloaded Render-ready project ZIP');
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', 'attachment; filename="pawan-karyana-store-render.zip"');
+    res.send(zipBuffer);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to generate project ZIP.' });
+  }
 });

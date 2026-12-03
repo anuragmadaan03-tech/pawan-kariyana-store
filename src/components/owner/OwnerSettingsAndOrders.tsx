@@ -840,6 +840,26 @@ export function OwnerScheduleAndSettingsPanel({
               <Download className="h-4 w-4" />
               <span>Download Full Database Backup (JSON)</span>
             </button>
+            <button
+              type="button"
+              onClick={async () => {
+                const res = await fetch('/api/owner/export-project-zip', {
+                  headers: { Authorization: `Bearer ${token}` },
+                });
+                if (!res.ok) return;
+                const blob = await res.blob();
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = 'pawan-karyana-store-render.zip';
+                a.click();
+                URL.revokeObjectURL(url);
+              }}
+              className="inline-flex h-10 items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 text-xs font-semibold text-blue-800 hover:bg-blue-100"
+            >
+              <Download className="h-4 w-4" />
+              <span>Download Render-Ready Project (.zip)</span>
+            </button>
           </div>
           {savedMsg && <p className="text-xs font-semibold text-emerald-700">{savedMsg}</p>}
         </form>
