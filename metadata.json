@@ -1,0 +1,6 @@
+{
+  "name": "Pawan Karyana Store",
+  "description": "Smart grocery e-commerce storefront and mobile-ready owner management system for Pawan Karyana Store, Kaithal, Haryana.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

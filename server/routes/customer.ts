@@ -1,0 +1,463 @@
+import { Router } from 'express';
+import { type AuthedRequest, optionalAuth, requireAuth } from '../auth.ts';
+import { db } from '../db.ts';
+import {
+  calculateCartQuote,
+  computeStoreLiveStatus,
+  dispatchNotification,
+} from '../services/storeLogic.ts';
+
+export const customerRouter = Router();
+
+function deductStockAndNotify(orderId: number, orderNumber: string, couponCode: string) {
+  const items = db
+    .prepare('SELECT product_id, variant_id, product_name, weight_label, quantity FROM order_items WHERE order_id = ?')
+    .all(orderId) as Array<{
+    product_id: number;
+    variant_id: number;
+    product_name: string;
+    weight_label: string;
+    quantity: number;
+  }>;
+
+  for (const item of items) {
+    const variant = db
+      .prepare('SELECT stock_qty, low_stock_threshold FROM product_variants WHERE id = ?')
+      .get(item.variant_id) as { stock_qty: number; low_stock_threshold: number } | undefined;
+
+    if (!variant || variant.stock_qty < item.quantity) {
+      throw new Error(`Insufficient stock for ${item.product_name} (${item.weight_label}).`);
+    }
+
+    const newStock = variant.stock_qty - item.quantity;
+    db.prepare('UPDATE product_variants SET stock_qty = ? WHERE id = ?').run(newStock, item.variant_id);
+    db.prepare(
+      `INSERT INTO stock_ledger (product_id, variant_id, change_qty, reason, reference_id) VALUES (?, ?, ?, 'Order Confirmed', ?)`
+    ).run(item.product_id, item.variant_id, -item.quantity, orderNumber);
+
+    if (newStock <= variant.low_stock_threshold) {
+      db.prepare(
+        `INSERT INTO notifications (recipient_role, type, title, message, is_read, channel) VALUES ('owner', 'low_stock', ?, ?, 0, 'In-App')`
+      ).run(
+        newStock === 0 ? `Out of Stock: ${item.product_name}` : `Low Stock Alert: ${item.product_name}`,
+        `${item.product_name} (${item.weight_label}) has ${newStock} unit(s) remaining.`
+      );
+    }
+  }
+
+  if (couponCode) {
+    db.prepare('UPDATE offers SET used_count = used_count + 1 WHERE UPPER(code) = ?').run(couponCode.toUpperCase());
+  }
+}
+
+customerRouter.get('/customer/addresses', requireAuth, (req: AuthedRequest, res) => {
+  const addresses = db
+    .prepare('SELECT * FROM addresses WHERE user_id = ? ORDER BY is_default DESC, id DESC')
+    .all(req.user!.id);
+  res.json({ addresses });
+});
+
+customerRouter.post('/customer/addresses', requireAuth, (req: AuthedRequest, res) => {
+  const { label, recipientName, phone, street, locality, pincode, isDefault } = req.body || {};
+  const cleanRecipient = String(recipientName || req.user!.name).trim();
+  const cleanPhone = String(phone || req.user!.phone).replace(/\D/g, '').slice(-10);
+  const cleanStreet = String(street || '').trim();
+  const cleanLocality = String(locality || '').trim();
+  const cleanPin = String(pincode || '').trim();
+
+  if (!cleanStreet || !cleanLocality || cleanPin.length !== 6) {
+    res.status(400).json({ error: 'Please provide complete street address, locality, and 6-digit PIN code.' });
+    return;
+  }
+
+  if (isDefault) {
+    db.prepare('UPDATE addresses SET is_default = 0 WHERE user_id = ?').run(req.user!.id);
+  }
+
+  const ins = db
+    .prepare(
+      `INSERT INTO addresses (user_id, label, recipient_name, phone, street, locality, city, state, pincode, is_default)
+       VALUES (?, ?, ?, ?, ?, ?, 'Kaithal', 'Haryana', ?, ?)`
+    )
+    .run(
+      req.user!.id,
+      String(label || 'Home').trim(),
+      cleanRecipient,
+      cleanPhone,
+      cleanStreet,
+      cleanLocality,
+      cleanPin,
+      isDefault ? 1 : 0
+    );
+
+  const address = db.prepare('SELECT * FROM addresses WHERE id = ?').get(Number(ins.lastInsertRowid));
+  res.status(201).json({ address });
+});
+
+customerRouter.delete('/customer/addresses/:id', requireAuth, (req: AuthedRequest, res) => {
+  db.prepare('DELETE FROM addresses WHERE id = ? AND user_id = ?').run(Number(req.params.id), req.user!.id);
+  res.json({ success: true });
+});
+
+customerRouter.get('/customer/wishlist', requireAuth, (req: AuthedRequest, res) => {
+  const rows = db
+    .prepare(
+      `SELECT p.*, c.name as category_name, c.slug as category_slug
+       FROM wishlist w
+       JOIN products p ON p.id = w.product_id
+       JOIN categories c ON c.id = p.category_id
+       WHERE w.user_id = ? AND p.is_active = 1
+       ORDER BY w.created_at DESC`
+    )
+    .all(req.user!.id) as Array<Record<string, unknown>>;
+
+  const variantsStmt = db.prepare('SELECT * FROM product_variants WHERE product_id = ? ORDER BY selling_price ASC');
+  const products = rows.map((p) => ({ ...p, variants: variantsStmt.all(Number(p.id)) }));
+  res.json({ products, productIds: rows.map((r) => Number(r.id)) });
+});
+
+customerRouter.post('/customer/wishlist/toggle', requireAuth, (req: AuthedRequest, res) => {
+  const productId = Number(req.body?.productId);
+  if (!productId) {
+    res.status(400).json({ error: 'Invalid product ID.' });
+    return;
+  }
+  const exists = db
+    .prepare('SELECT 1 FROM wishlist WHERE user_id = ? AND product_id = ?')
+    .get(req.user!.id, productId);
+
+  if (exists) {
+    db.prepare('DELETE FROM wishlist WHERE user_id = ? AND product_id = ?').run(req.user!.id, productId);
+    res.json({ wishlisted: false });
+  } else {
+    db.prepare('INSERT INTO wishlist (user_id, product_id) VALUES (?, ?)').run(req.user!.id, productId);
+    res.json({ wishlisted: true });
+  }
+});
+
+customerRouter.post('/orders/place', optionalAuth, async (req: AuthedRequest, res) => {
+  const liveStatus = computeStoreLiveStatus();
+  if (!liveStatus.isOpenForOrders) {
+    res.status(400).json({
+      error: `Store is currently closed. ${liveStatus.reason} ${liveStatus.nextOpeningText}`,
+    });
+    return;
+  }
+
+  const {
+    items,
+    couponCode,
+    customerName,
+    customerPhone,
+    deliveryAddress,
+    pincode,
+    locality,
+    paymentMethod,
+    notes,
+  } = req.body || {};
+
+  const cleanName = String(customerName || req.user?.name || '').trim();
+  const cleanPhone = String(customerPhone || req.user?.phone || '').replace(/\D/g, '').slice(-10);
+  const cleanAddr = String(deliveryAddress || '').trim();
+  const cleanPin = String(pincode || '').trim();
+  const cleanLocality = String(locality || '').trim();
+  const cleanMethod = paymentMethod === 'COD' ? 'COD' : 'UPI_DIRECT';
+
+  if (cleanName.length < 2 || cleanPhone.length !== 10 || cleanAddr.length < 6 || cleanPin.length !== 6) {
+    res.status(400).json({ error: 'Please complete your name, 10-digit mobile number, full address, and 6-digit PIN code.' });
+    return;
+  }
+
+  const quote = calculateCartQuote(Array.isArray(items) ? items : [], couponCode, cleanPin, req.user?.id);
+  if (quote.lineItems.length === 0) {
+    res.status(400).json({ error: 'Your cart is empty.' });
+    return;
+  }
+  if (!quote.deliveryEligible) {
+    res.status(400).json({ error: quote.deliveryAreaMessage || 'Delivery is unavailable in this PIN code.' });
+    return;
+  }
+  if (quote.errors.length > 0) {
+    res.status(400).json({ error: quote.errors[0] });
+    return;
+  }
+
+  const randPart = Math.floor(1000 + Math.random() * 9000);
+  const tsPart = Date.now().toString().slice(-4);
+  const orderNumber = `PKS-${tsPart}${randPart}`;
+  const invoiceNumber = `INV-${new Date().getFullYear()}-${tsPart}${randPart}`;
+
+  try {
+    const orderId = db.transaction(() => {
+      const initialOrderStatus = cleanMethod === 'COD' ? 'Accepted' : 'Pending';
+      const ins = db
+        .prepare(
+          `INSERT INTO orders (
+            order_number, invoice_number, user_id, customer_name, customer_phone,
+            delivery_address, pincode, locality, subtotal, discount_amount, gst_amount,
+            delivery_charge, total_amount, coupon_code, payment_method, payment_status, order_status, notes
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, ?)`
+        )
+        .run(
+          orderNumber,
+          invoiceNumber,
+          req.user?.id ?? null,
+          cleanName,
+          cleanPhone,
+          cleanAddr,
+          cleanPin,
+          cleanLocality,
+          quote.subtotal,
+          Number((quote.autoOfferDiscount + quote.couponDiscount).toFixed(2)),
+          quote.gstAmount,
+          quote.deliveryCharge,
+          quote.grandTotal,
+          quote.appliedCoupon || '',
+          cleanMethod,
+          initialOrderStatus,
+          String(notes || '').trim()
+        );
+
+      const createdOrderId = Number(ins.lastInsertRowid);
+
+      const insItem = db.prepare(
+        `INSERT INTO order_items (
+          order_id, product_id, variant_id, product_name, weight_label,
+          quantity, unit_price, discount_price, gst_percent, line_total
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+
+      for (const li of quote.lineItems) {
+        insItem.run(
+          createdOrderId,
+          li.productId,
+          li.variantId,
+          li.productName,
+          li.weightLabel,
+          li.quantity,
+          li.mrp,
+          li.unitPrice,
+          li.gstPercent,
+          li.lineTotal
+        );
+      }
+
+      if (cleanMethod === 'COD') {
+        deductStockAndNotify(createdOrderId, orderNumber, quote.appliedCoupon || '');
+        db.prepare(
+          `INSERT INTO payments (order_id, user_id, amount, method, provider, status, notes)
+           VALUES (?, ?, ?, 'COD', 'Cash on Delivery', 'Pending', 'Pay cash or UPI on delivery')`
+        ).run(createdOrderId, req.user?.id ?? null, quote.grandTotal);
+      }
+
+      return createdOrderId;
+    })();
+
+    if (cleanMethod === 'COD') {
+      await dispatchNotification({
+        recipientRole: 'owner',
+        type: 'new_order',
+        title: `New COD Order ${orderNumber}`,
+        message: `${cleanName} (${cleanPhone}) ordered ₹${quote.grandTotal} · PIN ${cleanPin}`,
+      });
+      await dispatchNotification({
+        recipientRole: 'customer',
+        userId: req.user?.id ?? null,
+        type: 'order_confirmed',
+        title: `Order ${orderNumber} Confirmed`,
+        message: `Your Cash on Delivery order of ₹${quote.grandTotal} is accepted and being packed.`,
+        phoneForWhatsApp: cleanPhone,
+      });
+    }
+
+    const createdOrder = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
+    const createdItems = db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(orderId);
+
+    res.status(201).json({ order: createdOrder, items: createdItems });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to place order.' });
+  }
+});
+
+customerRouter.post('/payments/upi-direct/submit', optionalAuth, async (req: AuthedRequest, res) => {
+  const { orderId, upiReference } = req.body || {};
+  const cleanRef = String(upiReference || '').trim();
+  if (cleanRef.length < 8) {
+    res.status(400).json({ error: 'Please enter a valid FamPay / UPI UTR Reference ID (at least 8 characters).' });
+    return;
+  }
+
+  const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(Number(orderId)) as
+    | {
+        id: number;
+        order_number: string;
+        user_id: number | null;
+        customer_name: string;
+        customer_phone: string;
+        total_amount: number;
+        coupon_code: string;
+        order_status: string;
+      }
+    | undefined;
+
+  if (!order) {
+    res.status(404).json({ error: 'Order not found.' });
+    return;
+  }
+
+  const settings = db.prepare('SELECT upi_id FROM store_settings WHERE id = 1').get() as
+    | { upi_id: string }
+    | undefined;
+  const storeUpiId = settings?.upi_id || '9817041116@fam';
+
+  try {
+    db.transaction(() => {
+      if (order.order_status === 'Pending') {
+        deductStockAndNotify(order.id, order.order_number, order.coupon_code || '');
+      }
+      db.prepare(
+        `UPDATE orders SET upi_reference = ?, order_status = 'Accepted', payment_status = 'Pending', updated_at = datetime('now') WHERE id = ?`
+      ).run(cleanRef, order.id);
+
+      db.prepare(
+        `INSERT INTO payments (order_id, user_id, amount, method, provider, gateway_payment_id, status, notes)
+         VALUES (?, ?, ?, 'UPI_DIRECT', ?, ?, 'Pending Verification', ?)`
+      ).run(
+        order.id,
+        order.user_id,
+        order.total_amount,
+        `FamPay UPI (${storeUpiId})`,
+        cleanRef,
+        `Customer submitted FamPay/UPI UTR for ${storeUpiId}`
+      );
+    })();
+
+    await dispatchNotification({
+      recipientRole: 'owner',
+      type: 'upi_submitted',
+      title: `FamPay UTR Submitted · ${order.order_number}`,
+      message: `Verify ₹${order.total_amount} in ${storeUpiId} · UTR: ${cleanRef}`,
+    });
+    await dispatchNotification({
+      recipientRole: 'customer',
+      userId: order.user_id,
+      type: 'order_confirmed',
+      title: `Order ${order.order_number} Received`,
+      message: `FamPay UTR ${cleanRef} submitted for ₹${order.total_amount}. Owner is verifying & packing your order.`,
+      phoneForWhatsApp: order.customer_phone,
+    });
+
+    const updatedOrder = db.prepare('SELECT * FROM orders WHERE id = ?').get(order.id);
+    const items = db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(order.id);
+    res.json({ submitted: true, order: updatedOrder, items });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to process FamPay UPI submission.' });
+  }
+});
+
+customerRouter.get('/customer/orders', requireAuth, (req: AuthedRequest, res) => {
+  const orders = db
+    .prepare('SELECT * FROM orders WHERE user_id = ? OR customer_phone = ? ORDER BY id DESC')
+    .all(req.user!.id, req.user!.phone) as Array<Record<string, unknown>>;
+
+  const itemsStmt = db.prepare('SELECT * FROM order_items WHERE order_id = ?');
+  const enriched = orders.map((o) => ({ ...o, items: itemsStmt.all(Number(o.id)) }));
+  res.json({ orders: enriched });
+});
+
+customerRouter.get('/orders/track/:orderNumber', (req, res) => {
+  const orderNum = String(req.params.orderNumber || '').trim().toUpperCase();
+  const order = db.prepare('SELECT * FROM orders WHERE UPPER(order_number) = ?').get(orderNum) as
+    | Record<string, unknown>
+    | undefined;
+  if (!order) {
+    res.status(404).json({ error: `No order found with number ${orderNum}.` });
+    return;
+  }
+  const items = db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(Number(order.id));
+  const storeSettings = db.prepare('SELECT store_name, address, phone, gstin, upi_id FROM store_settings WHERE id = 1').get();
+  res.json({ order: { ...order, items }, storeSettings });
+});
+
+customerRouter.get('/customer/payments', requireAuth, (req: AuthedRequest, res) => {
+  const payments = db
+    .prepare(
+      `SELECT p.*, o.order_number, o.invoice_number
+       FROM payments p
+       JOIN orders o ON o.id = p.order_id
+       WHERE p.user_id = ? OR o.customer_phone = ?
+       ORDER BY p.id DESC`
+    )
+    .all(req.user!.id, req.user!.phone);
+  res.json({ payments });
+});
+
+customerRouter.post('/customer/reviews', optionalAuth, (req: AuthedRequest, res) => {
+  const { productId, customerName, rating, comment } = req.body || {};
+  const cleanName = String(customerName || req.user?.name || '').trim();
+  const cleanRating = Math.min(5, Math.max(1, Math.round(Number(rating) || 5)));
+  const cleanComment = String(comment || '').trim();
+
+  if (!productId || !cleanName || !cleanComment) {
+    res.status(400).json({ error: 'Please provide your name, rating, and review comment.' });
+    return;
+  }
+
+  const ins = db
+    .prepare('INSERT INTO reviews (product_id, user_id, customer_name, rating, comment) VALUES (?, ?, ?, ?, ?)')
+    .run(Number(productId), req.user?.id ?? null, cleanName, cleanRating, cleanComment);
+
+  const review = db.prepare('SELECT * FROM reviews WHERE id = ?').get(Number(ins.lastInsertRowid));
+  res.status(201).json({ review });
+});
+
+customerRouter.get('/customer/complaints', requireAuth, (req: AuthedRequest, res) => {
+  const complaints = db
+    .prepare('SELECT * FROM complaints WHERE user_id = ? OR customer_phone = ? ORDER BY id DESC')
+    .all(req.user!.id, req.user!.phone);
+  res.json({ complaints });
+});
+
+customerRouter.post('/customer/complaints', optionalAuth, async (req: AuthedRequest, res) => {
+  const { orderId, customerName, customerPhone, type, message } = req.body || {};
+  const cleanName = String(customerName || req.user?.name || '').trim();
+  const cleanPhone = String(customerPhone || req.user?.phone || '').replace(/\D/g, '').slice(-10);
+  const cleanType = String(type || 'Delivery Issue').trim();
+  const cleanMsg = String(message || '').trim();
+
+  if (!cleanName || cleanPhone.length !== 10 || !cleanMsg) {
+    res.status(400).json({ error: 'Please enter your name, 10-digit phone number, and issue description.' });
+    return;
+  }
+
+  const ins = db
+    .prepare(
+      `INSERT INTO complaints (user_id, order_id, customer_name, customer_phone, type, message, status)
+       VALUES (?, ?, ?, ?, ?, ?, 'Open')`
+    )
+    .run(req.user?.id ?? null, orderId ? Number(orderId) : null, cleanName, cleanPhone, cleanType, cleanMsg);
+
+  await dispatchNotification({
+    recipientRole: 'owner',
+    type: 'complaint',
+    title: `New Complaint: ${cleanType}`,
+    message: `${cleanName} (${cleanPhone}): ${cleanMsg}`,
+  });
+
+  const complaint = db.prepare('SELECT * FROM complaints WHERE id = ?').get(Number(ins.lastInsertRowid));
+  res.status(201).json({ complaint });
+});
+
+customerRouter.get('/customer/notifications', requireAuth, (req: AuthedRequest, res) => {
+  const notifications = db
+    .prepare(
+      `SELECT * FROM notifications WHERE recipient_role = 'customer' AND user_id = ? ORDER BY id DESC LIMIT 30`
+    )
+    .all(req.user!.id);
+  res.json({ notifications });
+});
+
+customerRouter.post('/customer/notifications/read', requireAuth, (req: AuthedRequest, res) => {
+  db.prepare(`UPDATE notifications SET is_read = 1 WHERE recipient_role = 'customer' AND user_id = ?`).run(req.user!.id);
+  res.json({ success: true });
+});
