@@ -7,6 +7,9 @@ export interface StoreSettings {
   phone: string;
   whatsapp_number: string;
   upi_id: string;
+  backup_upi_id?: string;
+  primary_qr_image?: string;
+  backup_qr_image?: string;
   address: string;
   gstin: string;
   is_open: number;

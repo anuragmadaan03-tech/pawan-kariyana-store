@@ -641,7 +641,15 @@ export function OwnerOrdersPanel({
   );
 }
 
-export function OwnerPaymentsPanel({ token }: { token: string }) {
+export function OwnerPaymentsPanel({
+  token,
+  liveStatus,
+  onReloadStoreInfo,
+}: {
+  token: string;
+  liveStatus?: LiveStoreStatus | null;
+  onReloadStoreInfo?: () => Promise<void>;
+}) {
   const [payments, setPayments] = useState<
     Array<{
       id: number;
@@ -661,6 +669,21 @@ export function OwnerPaymentsPanel({ token }: { token: string }) {
   const [msg, setMsg] = useState('');
   const [errMsg, setErrMsg] = useState('');
 
+  const [primaryUpi, setPrimaryUpi] = useState(liveStatus?.settings?.upi_id || '9817041116@fam');
+  const [backupUpi, setBackupUpi] = useState(liveStatus?.settings?.backup_upi_id || '');
+  const [primaryQr, setPrimaryQr] = useState(liveStatus?.settings?.primary_qr_image || '');
+  const [backupQr, setBackupQr] = useState(liveStatus?.settings?.backup_qr_image || '');
+  const [savingUpi, setSavingUpi] = useState(false);
+
+  useEffect(() => {
+    if (liveStatus?.settings) {
+      setPrimaryUpi(liveStatus.settings.upi_id || '9817041116@fam');
+      setBackupUpi(liveStatus.settings.backup_upi_id || '');
+      setPrimaryQr(liveStatus.settings.primary_qr_image || '');
+      setBackupQr(liveStatus.settings.backup_qr_image || '');
+    }
+  }, [liveStatus?.settings]);
+
   async function loadPayments() {
     const res = await apiRequest<{ payments: typeof payments }>('/api/owner/payments', { token });
     setPayments(res.payments || []);
@@ -669,6 +692,50 @@ export function OwnerPaymentsPanel({ token }: { token: string }) {
   useEffect(() => {
     loadPayments().catch(() => setErrMsg('Unable to load payment records.'));
   }, []);
+
+  function handleQrUpload(file: File, target: 'primary' | 'backup') {
+    if (!file.type.startsWith('image/')) {
+      setErrMsg('Please upload a valid QR image (JPG, PNG, WEBP).');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      if (dataUrl.length > 900_000) {
+        setErrMsg('QR image is too large (>700KB). Please crop or compress it first.');
+        return;
+      }
+      setErrMsg('');
+      if (target === 'primary') setPrimaryQr(dataUrl);
+      else setBackupQr(dataUrl);
+    };
+    reader.readAsDataURL(file);
+  }
+
+  async function saveUpiConfig(e: React.FormEvent) {
+    e.preventDefault();
+    setMsg('');
+    setErrMsg('');
+    setSavingUpi(true);
+    try {
+      await apiRequest('/api/owner/store-status', {
+        method: 'PUT',
+        token,
+        body: {
+          upiId: primaryUpi.trim(),
+          backupUpiId: backupUpi.trim(),
+          primaryQrImage: primaryQr.trim(),
+          backupQrImage: backupQr.trim(),
+        },
+      });
+      if (onReloadStoreInfo) await onReloadStoreInfo();
+      setMsg('UPI IDs & QR scanner settings saved live for customer checkout!');
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : 'Unable to save UPI settings.');
+    } finally {
+      setSavingUpi(false);
+    }
+  }
 
   async function updatePayment(id: number, status: string, refundStatus: string) {
     setMsg('');
@@ -687,12 +754,105 @@ export function OwnerPaymentsPanel({ token }: { token: string }) {
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="font-display text-xl font-bold text-slate-900">Payment &amp; Refund Management</h2>
         {msg && <span className="text-xs font-semibold text-emerald-700">{msg}</span>}
         {errMsg && <span className="text-xs font-semibold text-red-600">{errMsg}</span>}
       </div>
+
+      {/* UPI Receiving Fix & Backup Bank UPI Setup */}
+      <form onSubmit={saveUpiConfig} className="rounded-xl border border-amber-200 bg-amber-50/60 p-5 space-y-4">
+        <div>
+          <h3 className="text-sm font-bold text-slate-900">
+            UPI Receiving &amp; Backup Bank Account Settings
+          </h3>
+          <p className="mt-1 text-xs text-slate-700">
+            Agar customer ko <strong>&ldquo;bank account found kar leta hai par payment nahi ho rahi&rdquo;</strong> error aaye, to aksar FamPay (<span className="font-mono">@fam</span>) wallet limit ya KYC cap ki wajah se hota hai. Yahan apna <strong>Regular Bank UPI ID</strong> (jaise <span className="font-mono">@ybl, @okaxis, @oksbi, @paytm</span>) ya Bank QR scanner daalein taaki customer turant doosre bank account me pay kar sake.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700">Primary Store UPI ID</label>
+            <input
+              type="text"
+              required
+              value={primaryUpi}
+              onChange={(e) => setPrimaryUpi(e.target.value)}
+              placeholder="9817041116@fam"
+              className="mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 font-mono text-xs"
+            />
+            <div className="mt-2 flex items-center gap-2">
+              <label className="cursor-pointer rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50">
+                Upload Primary QR Photo
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) handleQrUpload(f, 'primary');
+                  }}
+                />
+              </label>
+              {primaryQr && (
+                <button
+                  type="button"
+                  onClick={() => setPrimaryQr('')}
+                  className="text-[11px] font-semibold text-red-600 hover:underline"
+                >
+                  Reset to Default FamX
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700">
+              Backup Bank UPI ID (Recommended if @fam fails)
+            </label>
+            <input
+              type="text"
+              value={backupUpi}
+              onChange={(e) => setBackupUpi(e.target.value)}
+              placeholder="e.g. 9817041116@ybl or shop@oksbi"
+              className="mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 font-mono text-xs"
+            />
+            <div className="mt-2 flex items-center gap-2">
+              <label className="cursor-pointer rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50">
+                Upload Backup Bank QR
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) handleQrUpload(f, 'backup');
+                  }}
+                />
+              </label>
+              {backupQr && (
+                <button
+                  type="button"
+                  onClick={() => setBackupQr('')}
+                  className="text-[11px] font-semibold text-red-600 hover:underline"
+                >
+                  Remove Backup QR
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <button
+          type="submit"
+          disabled={savingUpi}
+          className="h-9 rounded-lg bg-blue-700 px-4 text-xs font-semibold text-white hover:bg-blue-800 disabled:bg-blue-400"
+        >
+          {savingUpi ? 'Saving UPI Settings...' : 'Save UPI & Scanner Settings'}
+        </button>
+      </form>
       <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
         <table className="w-full text-left text-xs tabular-nums">
           <thead className="border-b border-slate-200 bg-slate-50 text-slate-600 uppercase">
@@ -1282,6 +1442,7 @@ export function OwnerScheduleAndSettingsPanel({
   const [phone, setPhone] = useState(s.phone);
   const [wa, setWa] = useState(s.whatsapp_number);
   const [upiId, setUpiId] = useState(s.upi_id);
+  const [backupUpiId, setBackupUpiId] = useState(s.backup_upi_id || '');
   const [address, setAddress] = useState(s.address);
   const [gstin, setGstin] = useState(s.gstin);
   const [notice, setNotice] = useState(s.special_notice);
@@ -1314,6 +1475,7 @@ export function OwnerScheduleAndSettingsPanel({
     setPhone(next.phone);
     setWa(next.whatsapp_number);
     setUpiId(next.upi_id);
+    setBackupUpiId(next.backup_upi_id || '');
     setAddress(next.address);
     setGstin(next.gstin);
     setNotice(next.special_notice);
@@ -1345,6 +1507,7 @@ export function OwnerScheduleAndSettingsPanel({
                 phone,
                 whatsappNumber: wa,
                 upiId,
+                backupUpiId,
                 address,
                 gstin,
                 specialNotice: notice,
@@ -1390,8 +1553,12 @@ export function OwnerScheduleAndSettingsPanel({
               <input type="text" value={wa} onChange={(e) => setWa(e.target.value)} className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 font-mono text-sm" />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700">Store UPI ID</label>
+              <label className="block text-xs font-semibold text-slate-700">Primary Store UPI ID</label>
               <input type="text" value={upiId} onChange={(e) => setUpiId(e.target.value)} className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 font-mono text-sm" />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">Backup Bank UPI ID (Optional)</label>
+              <input type="text" value={backupUpiId} onChange={(e) => setBackupUpiId(e.target.value)} placeholder="e.g. 9817041116@ybl" className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 font-mono text-sm" />
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700">GSTIN</label>

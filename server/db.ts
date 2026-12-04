@@ -10,6 +10,7 @@ if (!fs.existsSync(dataDir)) {
 const dbPath = path.join(dataDir, 'pawan_karyana.db');
 export const db = new Database(dbPath);
 
+db.pragma('busy_timeout = 5000');
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 
@@ -372,6 +373,20 @@ function ensureOrderColumns(): void {
   for (const [col, def] of migrations) {
     if (!existingCols.has(col)) {
       db.exec(`ALTER TABLE orders ADD COLUMN ${col} ${def}`);
+    }
+  }
+
+  const existingStoreCols = new Set(
+    (db.prepare('PRAGMA table_info(store_settings)').all() as Array<{ name: string }>).map((c) => c.name)
+  );
+  const storeMigrations: Array<[string, string]> = [
+    ['backup_upi_id', "TEXT DEFAULT ''"],
+    ['primary_qr_image', "TEXT DEFAULT ''"],
+    ['backup_qr_image', "TEXT DEFAULT ''"],
+  ];
+  for (const [col, def] of storeMigrations) {
+    if (!existingStoreCols.has(col)) {
+      db.exec(`ALTER TABLE store_settings ADD COLUMN ${col} ${def}`);
     }
   }
 

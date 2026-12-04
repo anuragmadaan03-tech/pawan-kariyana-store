@@ -3,7 +3,7 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
-import { initDatabase } from './server/db.ts';
+import { db, initDatabase } from './server/db.ts';
 import { authRouter } from './server/routes/auth.ts';
 import { customerRouter } from './server/routes/customer.ts';
 import { ownerRouter } from './server/routes/owner.ts';
@@ -43,9 +43,32 @@ async function startServer() {
   }
 
   const PORT = Number(process.env.PORT) || 3000;
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`Pawan Karyana Store server running on http://0.0.0.0:${PORT}`);
   });
+
+  const shutdown = () => {
+    server.close(() => {
+      try {
+        db.pragma('wal_checkpoint(TRUNCATE)');
+        db.close();
+      } catch {
+        // Ignore close errors during shutdown
+      }
+      process.exit(0);
+    });
+    setTimeout(() => {
+      try {
+        db.close();
+      } catch {
+        // Ignore
+      }
+      process.exit(0);
+    }, 1500);
+  };
+
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
 }
 
 startServer().catch((err) => {

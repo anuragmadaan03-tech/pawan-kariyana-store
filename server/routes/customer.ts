@@ -316,10 +316,18 @@ customerRouter.post('/orders/place', optionalAuth, async (req: AuthedRequest, re
 });
 
 customerRouter.post('/payments/upi-direct/submit', optionalAuth, async (req: AuthedRequest, res) => {
-  const { orderId, upiReference } = req.body || {};
+  const { orderId, upiReference, upiReference2, paidToUpi, paymentSplitMode, partialUpiAmount } = req.body || {};
   const cleanRef = String(upiReference || '').trim();
+  const cleanRef2 = String(upiReference2 || '').trim();
+  const splitMode =
+    paymentSplitMode === 'split2' || paymentSplitMode === 'partial_cod' ? paymentSplitMode : 'full';
+
   if (cleanRef.length < 8) {
-    res.status(400).json({ error: 'Please enter a valid FamPay / UPI UTR Reference ID (at least 8 characters).' });
+    res.status(400).json({ error: 'Please enter a valid UPI UTR Reference ID (at least 8 characters).' });
+    return;
+  }
+  if (splitMode === 'split2' && cleanRef2.length < 8) {
+    res.status(400).json({ error: 'Please enter both UTR Reference IDs (at least 8 characters each) for split payment.' });
     return;
   }
 
@@ -333,6 +341,7 @@ customerRouter.post('/payments/upi-direct/submit', optionalAuth, async (req: Aut
         total_amount: number;
         coupon_code: string;
         order_status: string;
+        notes: string;
       }
     | undefined;
 
@@ -341,45 +350,109 @@ customerRouter.post('/payments/upi-direct/submit', optionalAuth, async (req: Aut
     return;
   }
 
-  const settings = db.prepare('SELECT upi_id FROM store_settings WHERE id = 1').get() as
-    | { upi_id: string }
+  let paidNow = order.total_amount;
+  let codBalance = 0;
+  if (splitMode === 'partial_cod') {
+    paidNow = Number(Number(partialUpiAmount).toFixed(2));
+    if (!Number.isFinite(paidNow) || paidNow <= 0 || paidNow >= order.total_amount) {
+      res.status(400).json({
+        error: `Partial UPI amount must be greater than ₹0 and less than total bill ₹${order.total_amount.toFixed(2)}.`,
+      });
+      return;
+    }
+    codBalance = Number((order.total_amount - paidNow).toFixed(2));
+  }
+
+  const settings = db.prepare('SELECT upi_id, backup_upi_id FROM store_settings WHERE id = 1').get() as
+    | { upi_id: string; backup_upi_id?: string }
     | undefined;
-  const storeUpiId = settings?.upi_id || '9817041116@fam';
+  const requestedUpi = String(paidToUpi || '').trim();
+  const storeUpiId =
+    requestedUpi &&
+    (requestedUpi === settings?.upi_id || (settings?.backup_upi_id && requestedUpi === settings.backup_upi_id))
+      ? requestedUpi
+      : settings?.upi_id || '9817041116@fam';
+
+  const savedRefText =
+    splitMode === 'split2'
+      ? `${cleanRef} + ${cleanRef2} (2-Part Split)`
+      : splitMode === 'partial_cod'
+        ? `${cleanRef} (UPI ₹${paidNow.toFixed(2)} + COD ₹${codBalance.toFixed(2)})`
+        : cleanRef;
+
+  const extraOrderNote =
+    splitMode === 'partial_cod'
+      ? `Partial UPI ₹${paidNow.toFixed(2)} (UTR ${cleanRef}) + Balance ₹${codBalance.toFixed(2)} Cash on Delivery`
+      : splitMode === 'split2'
+        ? `Split UPI Payment in 2 parts: UTR1 ${cleanRef} & UTR2 ${cleanRef2}`
+        : '';
 
   try {
     db.transaction(() => {
       if (order.order_status === 'Pending') {
         deductStockAndNotify(order.id, order.order_number, order.coupon_code || '');
       }
-      db.prepare(
-        `UPDATE orders SET upi_reference = ?, order_status = 'Accepted', payment_status = 'Pending', updated_at = datetime('now') WHERE id = ?`
-      ).run(cleanRef, order.id);
+      const nextNotes = extraOrderNote
+        ? order.notes
+          ? `${order.notes} · ${extraOrderNote}`
+          : extraOrderNote
+        : order.notes;
 
       db.prepare(
-        `INSERT INTO payments (order_id, user_id, amount, method, provider, gateway_payment_id, status, notes)
-         VALUES (?, ?, ?, 'UPI_DIRECT', ?, ?, 'Pending Verification', ?)`
-      ).run(
-        order.id,
-        order.user_id,
-        order.total_amount,
-        `FamPay UPI (${storeUpiId})`,
-        cleanRef,
-        `Customer submitted FamPay/UPI UTR for ${storeUpiId}`
-      );
+        `UPDATE orders SET upi_reference = ?, order_status = 'Accepted', payment_status = 'Pending', notes = ?, updated_at = datetime('now') WHERE id = ?`
+      ).run(savedRefText, nextNotes, order.id);
+
+      if (splitMode === 'partial_cod') {
+        db.prepare(
+          `INSERT INTO payments (order_id, user_id, amount, method, provider, gateway_payment_id, status, notes)
+           VALUES (?, ?, ?, 'UPI_DIRECT', ?, ?, 'Pending Verification', ?)`
+        ).run(
+          order.id,
+          order.user_id,
+          paidNow,
+          `Partial UPI (${storeUpiId})`,
+          cleanRef,
+          `Smaller UPI part paid now; collect ₹${codBalance.toFixed(2)} COD on delivery`
+        );
+        db.prepare(
+          `INSERT INTO payments (order_id, user_id, amount, method, provider, status, notes)
+           VALUES (?, ?, ?, 'COD', 'Balance on Delivery (COD)', 'Pending', ?)`
+        ).run(order.id, order.user_id, codBalance, `Remaining cash/UPI on delivery after ₹${paidNow.toFixed(2)} advance`);
+      } else {
+        db.prepare(
+          `INSERT INTO payments (order_id, user_id, amount, method, provider, gateway_payment_id, status, notes)
+           VALUES (?, ?, ?, 'UPI_DIRECT', ?, ?, 'Pending Verification', ?)`
+        ).run(
+          order.id,
+          order.user_id,
+          order.total_amount,
+          `UPI (${storeUpiId})`,
+          savedRefText,
+          splitMode === 'split2'
+            ? `Customer split total across 2 smaller UPI payments to ${storeUpiId}`
+            : `Customer submitted UPI UTR for ${storeUpiId}`
+        );
+      }
     })();
 
     await dispatchNotification({
       recipientRole: 'owner',
       type: 'upi_submitted',
-      title: `FamPay UTR Submitted · ${order.order_number}`,
-      message: `Verify ₹${order.total_amount} in ${storeUpiId} · UTR: ${cleanRef}`,
+      title: `UPI UTR Submitted · ${order.order_number}`,
+      message:
+        splitMode === 'partial_cod'
+          ? `Verify ₹${paidNow.toFixed(2)} in ${storeUpiId} (UTR ${cleanRef}) + Collect ₹${codBalance.toFixed(2)} COD`
+          : `Verify ₹${order.total_amount} in ${storeUpiId} · Ref: ${savedRefText}`,
     });
     await dispatchNotification({
       recipientRole: 'customer',
       userId: order.user_id,
       type: 'order_confirmed',
       title: `Order ${order.order_number} Received`,
-      message: `FamPay UTR ${cleanRef} submitted for ₹${order.total_amount}. Owner is verifying & packing your order.`,
+      message:
+        splitMode === 'partial_cod'
+          ? `Received UPI UTR ${cleanRef} (₹${paidNow.toFixed(2)}). Remaining ₹${codBalance.toFixed(2)} payable on delivery.`
+          : `UPI UTR ${savedRefText} submitted for ₹${order.total_amount}. Owner is verifying & packing your order.`,
       phoneForWhatsApp: order.customer_phone,
     });
 
@@ -387,7 +460,86 @@ customerRouter.post('/payments/upi-direct/submit', optionalAuth, async (req: Aut
     const items = db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(order.id);
     res.json({ submitted: true, order: updatedOrder, items });
   } catch (err) {
-    res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to process FamPay UPI submission.' });
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to process UPI submission.' });
+  }
+});
+
+customerRouter.post('/payments/switch-to-cod', optionalAuth, async (req: AuthedRequest, res) => {
+  const { orderId, customerPhone } = req.body || {};
+  const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(Number(orderId)) as
+    | {
+        id: number;
+        order_number: string;
+        user_id: number | null;
+        customer_name: string;
+        customer_phone: string;
+        pincode: string;
+        total_amount: number;
+        coupon_code: string;
+        payment_method: string;
+        payment_status: string;
+        order_status: string;
+        notes: string;
+      }
+    | undefined;
+
+  if (!order) {
+    res.status(404).json({ error: 'Order not found.' });
+    return;
+  }
+
+  const cleanPhone = String(customerPhone || req.user?.phone || '').replace(/\D/g, '').slice(-10);
+  const ownsOrder =
+    (req.user && (req.user.id === order.user_id || req.user.phone === order.customer_phone)) ||
+    (cleanPhone.length === 10 && cleanPhone === order.customer_phone);
+
+  if (!ownsOrder) {
+    res.status(403).json({ error: 'Order mobile verification failed.' });
+    return;
+  }
+
+  if (order.order_status !== 'Pending' || order.payment_status !== 'Pending') {
+    res.status(400).json({ error: 'Only pending unpaid orders can be switched to Cash on Delivery.' });
+    return;
+  }
+
+  try {
+    db.transaction(() => {
+      deductStockAndNotify(order.id, order.order_number, order.coupon_code || '');
+      const nextNotes = order.notes ? `${order.notes} · Switched from UPI to COD` : 'Switched from UPI to COD';
+      db.prepare(
+        `UPDATE orders
+         SET payment_method = 'COD', order_status = 'Accepted', payment_status = 'Pending',
+             notes = ?, updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(nextNotes, order.id);
+
+      db.prepare(
+        `INSERT INTO payments (order_id, user_id, amount, method, provider, status, notes)
+         VALUES (?, ?, ?, 'COD', 'Cash on Delivery', 'Pending', 'Switched from UPI because online payment could not complete')`
+      ).run(order.id, order.user_id, order.total_amount);
+    })();
+
+    await dispatchNotification({
+      recipientRole: 'owner',
+      type: 'new_order',
+      title: `New COD Order ${order.order_number} (Switched from UPI)`,
+      message: `${order.customer_name} (${order.customer_phone}) ordered ₹${order.total_amount} · PIN ${order.pincode}`,
+    });
+    await dispatchNotification({
+      recipientRole: 'customer',
+      userId: order.user_id,
+      type: 'order_confirmed',
+      title: `Order ${order.order_number} Confirmed (COD)`,
+      message: `Switched to Cash on Delivery (₹${order.total_amount}). Store is packing your groceries.`,
+      phoneForWhatsApp: order.customer_phone,
+    });
+
+    const updatedOrder = db.prepare('SELECT * FROM orders WHERE id = ?').get(order.id);
+    const items = db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(order.id);
+    res.json({ switched: true, order: updatedOrder, items });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to switch order to COD.' });
   }
 });
 

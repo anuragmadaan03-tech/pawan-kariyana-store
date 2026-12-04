@@ -125,6 +125,9 @@ ownerRouter.put('/owner/store-status', (req: AuthedRequest, res) => {
     phone,
     whatsappNumber,
     upiId,
+    backupUpiId,
+    primaryQrImage,
+    backupQrImage,
     address,
     gstin,
   } = req.body || {};
@@ -145,7 +148,9 @@ ownerRouter.put('/owner/store-status', (req: AuthedRequest, res) => {
 
   db.prepare(
     `UPDATE store_settings SET
-       store_name = ?, tagline = ?, phone = ?, whatsapp_number = ?, upi_id = ?, address = ?, gstin = ?,
+       store_name = ?, tagline = ?, phone = ?, whatsapp_number = ?, upi_id = ?,
+       backup_upi_id = ?, primary_qr_image = ?, backup_qr_image = ?,
+       address = ?, gstin = ?,
        is_open = ?, online_orders_paused = ?, opening_time = ?, closing_time = ?,
        weekly_holiday = ?, sunday_status = ?, special_notice = ?, updated_at = datetime('now')
      WHERE id = 1`
@@ -155,6 +160,9 @@ ownerRouter.put('/owner/store-status', (req: AuthedRequest, res) => {
     nextPhone,
     String(whatsappNumber ?? current.whatsapp_number).trim(),
     String(upiId ?? current.upi_id).trim(),
+    String(backupUpiId ?? current.backup_upi_id ?? '').trim(),
+    String(primaryQrImage ?? current.primary_qr_image ?? '').trim(),
+    String(backupQrImage ?? current.backup_qr_image ?? '').trim(),
     nextAddress,
     String(gstin ?? current.gstin).trim(),
     nextOpen,

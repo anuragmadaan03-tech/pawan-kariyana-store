@@ -711,7 +711,15 @@ export function OwnerDashboardPage({
             />
           )}
 
-          {section === 'payments' && <OwnerPaymentsPanel token={token} />}
+          {section === 'payments' && (
+            <OwnerPaymentsPanel
+              token={token}
+              liveStatus={liveStatus}
+              onReloadStoreInfo={async () => {
+                await Promise.all([loadDashboardAll(), onRefreshPublicStore()]);
+              }}
+            />
+          )}
 
           {(section === 'customers' ||
             section === 'reviews' ||
