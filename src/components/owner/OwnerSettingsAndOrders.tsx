@@ -1,4 +1,5 @@
-import { Download, Link2, LocateFixed, MapPin, MessageCircle, PhoneCall, Star, Trash2, Truck } from 'lucide-react';
+import { Download, Link2, LocateFixed, MapPin, MessageCircle, PhoneCall, RefreshCw, Star, Trash2, Truck } from 'lucide-react';
+import QRCode from 'qrcode';
 import { useEffect, useRef, useState } from 'react';
 import { apiRequest } from '../../lib/api.ts';
 import { downloadOrderInvoicePdf } from '../../lib/invoicePdf.ts';
@@ -12,6 +13,7 @@ import type {
   Product,
 } from '../../types.ts';
 import {
+  GpsLocationPicker,
   LiveLocationPreview,
   STORE_DEFAULT_GPS,
   parseLocationInput,
@@ -46,6 +48,7 @@ export function OwnerOrdersPanel({
   const [feedbackMap, setFeedbackMap] = useState<Record<number, string>>({});
   const [linkInputs, setLinkInputs] = useState<Record<number, string>>({});
   const [watchOrderId, setWatchOrderId] = useState<number | null>(null);
+  const [partnerMapOrderId, setPartnerMapOrderId] = useState<number | null>(null);
   const watchIdRef = useRef<number | null>(null);
   const watchIntervalRef = useRef<number | null>(null);
   const partnerDraftsRef = useRef<Record<number, PartnerDraft>>(partnerDrafts);
@@ -159,6 +162,30 @@ export function OwnerOrdersPanel({
   async function saveDeliveryPartnerLocation(orderId: number, silent = false) {
     const draft = partnerDraftsRef.current[orderId];
     if (!draft) return;
+    const trimmedLat = draft.lat.trim();
+    const trimmedLng = draft.lng.trim();
+    if ((trimmedLat && !trimmedLng) || (!trimmedLat && trimmedLng)) {
+      if (!silent) {
+        setFeedbackMap((prev) => ({
+          ...prev,
+          [orderId]: 'Please provide both Latitude and Longitude, or leave both blank.',
+        }));
+      }
+      return;
+    }
+    if (trimmedLat && trimmedLng) {
+      const latNum = Number(trimmedLat);
+      const lngNum = Number(trimmedLng);
+      if (!Number.isFinite(latNum) || !Number.isFinite(lngNum) || latNum < -90 || latNum > 90 || lngNum < -180 || lngNum > 180) {
+        if (!silent) {
+          setFeedbackMap((prev) => ({
+            ...prev,
+            [orderId]: 'Invalid GPS coordinates. Use valid Latitude/Longitude or Detect GPS.',
+          }));
+        }
+        return;
+      }
+    }
     if (!silent) setSavingLocId(orderId);
     try {
       await apiRequest(`/api/owner/orders/${orderId}/delivery-partner`, {
@@ -257,10 +284,27 @@ export function OwnerOrdersPanel({
           watchIdRef.current = null;
         }
         if (watchIntervalRef.current === null) {
+          let consecutiveFailures = 0;
           watchIntervalRef.current = window.setInterval(() => {
             requestCurrentGpsLocation()
-              .then((pt) => pushLivePartnerCoords(orderId, String(pt.lat), String(pt.lng)))
-              .catch(() => {});
+              .then((pt) => {
+                consecutiveFailures = 0;
+                pushLivePartnerCoords(orderId, String(pt.lat), String(pt.lng));
+              })
+              .catch((gpsErr) => {
+                consecutiveFailures++;
+                if (consecutiveFailures >= 3) {
+                  stopAllGpsWatches();
+                  setWatchOrderId(null);
+                  setFeedbackMap((prev) => ({
+                    ...prev,
+                    [orderId]:
+                      gpsErr instanceof Error
+                        ? `${gpsErr.message} Auto-broadcast stopped — paste a Google Maps link or tap Store HQ Pin.`
+                        : 'GPS signal unavailable indoors. Auto-broadcast stopped.',
+                  }));
+                }
+              });
           }, 12000);
         }
       },
@@ -453,8 +497,33 @@ export function OwnerOrdersPanel({
                       >
                         {watchOrderId === o.id ? 'Live GPS ON (Stop)' : 'Live GPS Auto-Track'}
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => setPartnerMapOrderId((prev) => (prev === o.id ? null : o.id))}
+                        className="h-8 rounded-lg border border-blue-300 bg-white px-2.5 text-[11px] font-semibold text-blue-700 hover:bg-blue-50"
+                      >
+                        {partnerMapOrderId === o.id ? 'Hide Partner Map' : 'Pick on GPS Map'}
+                      </button>
                     </div>
                   </div>
+
+                  {partnerMapOrderId === o.id && (
+                    <GpsLocationPicker
+                      lat={draft.lat ? Number(draft.lat) : null}
+                      lng={draft.lng ? Number(draft.lng) : null}
+                      note={draft.note}
+                      title="Pick Delivery Partner Live Pin on Kaithal Map"
+                      subtitle="Tap anywhere on the map to set the delivery rider's live GPS pin, then click Save & Share Partner Location below."
+                      previewTitle="Delivery Partner GPS Pin (Tap/Drag)"
+                      onChange={(next) =>
+                        updateDraft(o.id, {
+                          lat: next.lat !== null ? String(next.lat) : '',
+                          lng: next.lng !== null ? String(next.lng) : '',
+                          note: next.note,
+                        })
+                      }
+                    />
+                  )}
 
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
                     <input
@@ -607,7 +676,7 @@ export function OwnerOrdersPanel({
                       onClick={() => updateOrder(o.id, o.order_status === 'Pending' ? 'Accepted' : o.order_status, 'Paid')}
                       className="h-9 rounded-lg bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700"
                     >
-                      Verify FamPay &amp; Mark Paid
+                      Verify UPI &amp; Mark Paid
                     </button>
                   )}
                 </div>
@@ -673,6 +742,7 @@ export function OwnerPaymentsPanel({
   const [backupUpi, setBackupUpi] = useState(liveStatus?.settings?.backup_upi_id || '');
   const [primaryQr, setPrimaryQr] = useState(liveStatus?.settings?.primary_qr_image || '');
   const [backupQr, setBackupQr] = useState(liveStatus?.settings?.backup_qr_image || '');
+  const [previewQrUrl, setPreviewQrUrl] = useState('');
   const [savingUpi, setSavingUpi] = useState(false);
 
   useEffect(() => {
@@ -683,6 +753,21 @@ export function OwnerPaymentsPanel({
       setBackupQr(liveStatus.settings.backup_qr_image || '');
     }
   }, [liveStatus?.settings]);
+
+  useEffect(() => {
+    const targetVpa = primaryUpi.trim();
+    if (!targetVpa) {
+      setPreviewQrUrl('');
+      return;
+    }
+    QRCode.toDataURL(`upi://pay?pa=${encodeURIComponent(targetVpa)}&pn=Pawan%20Karyana%20Store&cu=INR`, {
+      width: 180,
+      margin: 3,
+      errorCorrectionLevel: 'H',
+    })
+      .then(setPreviewQrUrl)
+      .catch(() => setPreviewQrUrl(''));
+  }, [primaryUpi]);
 
   async function loadPayments() {
     const res = await apiRequest<{ payments: typeof payments }>('/api/owner/payments', { token });
@@ -762,25 +847,51 @@ export function OwnerPaymentsPanel({
       </div>
 
       {/* UPI Receiving Fix & Backup Bank UPI Setup */}
-      <form onSubmit={saveUpiConfig} className="rounded-xl border border-amber-200 bg-amber-50/60 p-5 space-y-4">
-        <div>
-          <h3 className="text-sm font-bold text-slate-900">
-            UPI Receiving &amp; Backup Bank Account Settings
-          </h3>
-          <p className="mt-1 text-xs text-slate-700">
-            Agar customer ko <strong>&ldquo;bank account found kar leta hai par payment nahi ho rahi&rdquo;</strong> error aaye, to aksar FamPay (<span className="font-mono">@fam</span>) wallet limit ya KYC cap ki wajah se hota hai. Yahan apna <strong>Regular Bank UPI ID</strong> (jaise <span className="font-mono">@ybl, @okaxis, @oksbi, @paytm</span>) ya Bank QR scanner daalein taaki customer turant doosre bank account me pay kar sake.
-          </p>
+      <form onSubmit={saveUpiConfig} className="rounded-xl border border-amber-200 bg-amber-50/70 p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex-1 min-w-[240px]">
+            <h3 className="text-sm font-bold text-slate-900">
+              UPI Receiving &amp; Bank Account Scanner Settings
+            </h3>
+            <p className="mt-1 text-xs leading-relaxed text-slate-700">
+              {primaryUpi.toLowerCase().endsWith('@fam') ? (
+                <>
+                  <strong className="text-red-700">Zaroori Notice (@fam limit):</strong> FamPay (<span className="font-mono">@fam</span>) ek prepaid wallet hai jisme daily/monthly receive limit poori hone par customer ko{' '}
+                  <strong>&ldquo;Money not debited / Exceeded bank limit&rdquo;</strong> error aata hai. Apne normal{' '}
+                  <strong>Bank Account UPI ID</strong> (jaise SBI/HDFC/PNB ka <span className="font-mono">@ybl, @oksbi, @okaxis, @paytm</span>) ko neeche daal kar{' '}
+                  <strong>Set as Primary</strong> kar dein — sabhi customers ke paise seedhe bank me aane lagenge!
+                </>
+              ) : (
+                <>
+                  Customers seedhe aapke Primary UPI (<span className="font-mono font-bold">{primaryUpi}</span>) par scan karke pay kar sakte hain. Backup UPI rakhne se double safety milti hai.
+                </>
+              )}
+            </p>
+          </div>
+          {previewQrUrl && (
+            <div className="shrink-0 rounded-xl border border-slate-200 bg-white p-2 text-center shadow-sm">
+              <img
+                src={previewQrUrl}
+                alt={`Live UPI QR Preview ${primaryUpi}`}
+                referrerPolicy="no-referrer"
+                className="h-24 w-24 mx-auto"
+              />
+              <p className="mt-1 font-mono text-[10px] font-bold text-slate-700 truncate max-w-[110px]">
+                {primaryUpi}
+              </p>
+            </div>
+          )}
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
-            <label className="block text-xs font-semibold text-slate-700">Primary Store UPI ID</label>
+            <label className="block text-xs font-semibold text-slate-700">Primary Store UPI ID (Bank UPI Recommended)</label>
             <input
               type="text"
               required
               value={primaryUpi}
               onChange={(e) => setPrimaryUpi(e.target.value)}
-              placeholder="9817041116@fam"
+              placeholder="e.g. 9817041116@ybl or pawan@oksbi"
               className="mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 font-mono text-xs"
             />
             <div className="mt-2 flex items-center gap-2">
@@ -802,7 +913,7 @@ export function OwnerPaymentsPanel({
                   onClick={() => setPrimaryQr('')}
                   className="text-[11px] font-semibold text-red-600 hover:underline"
                 >
-                  Reset to Default FamX
+                  Clear Uploaded QR
                 </button>
               )}
             </div>
@@ -810,7 +921,7 @@ export function OwnerPaymentsPanel({
 
           <div>
             <label className="block text-xs font-semibold text-slate-700">
-              Backup Bank UPI ID (Recommended if @fam fails)
+              Backup Bank / Secondary UPI ID
             </label>
             <input
               type="text"
@@ -819,9 +930,9 @@ export function OwnerPaymentsPanel({
               placeholder="e.g. 9817041116@ybl or shop@oksbi"
               className="mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 font-mono text-xs"
             />
-            <div className="mt-2 flex items-center gap-2">
+            <div className="mt-2 flex flex-wrap items-center gap-2">
               <label className="cursor-pointer rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50">
-                Upload Backup Bank QR
+                Upload Backup QR
                 <input
                   type="file"
                   accept="image/*"
@@ -832,6 +943,23 @@ export function OwnerPaymentsPanel({
                   }}
                 />
               </label>
+              {backupUpi.trim() && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const oldPrimary = primaryUpi;
+                    const oldPrimaryQr = primaryQr;
+                    setPrimaryUpi(backupUpi);
+                    setPrimaryQr(backupQr);
+                    setBackupUpi(oldPrimary);
+                    setBackupQr(oldPrimaryQr);
+                  }}
+                  className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  <span>Make Backup Primary</span>
+                </button>
+              )}
               {backupQr && (
                 <button
                   type="button"
@@ -1977,7 +2105,10 @@ export function OwnerEngagementAndReportsPanel({
         </div>
 
         <div className="space-y-3">
-          <h2 className="font-display text-xl font-bold text-slate-900">Product Reviews ({reviews.length})</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-display text-xl font-bold text-slate-900">Product Reviews ({reviews.length})</h2>
+            {actionMsg && <span className="text-xs font-semibold text-emerald-700">{actionMsg}</span>}
+          </div>
           {reviews.length === 0 ? (
             <p className="rounded-xl border border-slate-200 bg-white p-5 text-sm text-slate-500">
               No product reviews yet.
@@ -1995,8 +2126,14 @@ export function OwnerEngagementAndReportsPanel({
                 <button
                   type="button"
                   onClick={async () => {
-                    await apiRequest(`/api/owner/reviews/${r.id}`, { method: 'DELETE', token });
-                    await loadData();
+                    setActionMsg('');
+                    try {
+                      await apiRequest(`/api/owner/reviews/${r.id}`, { method: 'DELETE', token });
+                      setActionMsg('Product review deleted.');
+                      await loadData();
+                    } catch (err) {
+                      setActionMsg(err instanceof Error ? err.message : 'Unable to delete review.');
+                    }
                   }}
                   className="text-slate-400 hover:text-red-600"
                 >
@@ -2066,13 +2203,18 @@ export function OwnerEngagementAndReportsPanel({
                   <button
                     type="button"
                     onClick={async () => {
-                      await apiRequest(`/api/owner/complaints/${c.id}`, {
-                        method: 'PUT',
-                        token,
-                        body: { status: currentStatus, ownerResponse: replyMap[c.id] ?? c.owner_response },
-                      });
-                      setActionMsg(`Complaint #${c.id} updated (${currentStatus}).`);
-                      await loadData();
+                      setActionMsg('');
+                      try {
+                        await apiRequest(`/api/owner/complaints/${c.id}`, {
+                          method: 'PUT',
+                          token,
+                          body: { status: currentStatus, ownerResponse: replyMap[c.id] ?? c.owner_response },
+                        });
+                        setActionMsg(`Complaint #${c.id} updated (${currentStatus}).`);
+                        await loadData();
+                      } catch (err) {
+                        setActionMsg(err instanceof Error ? err.message : 'Unable to save complaint response.');
+                      }
                     }}
                     className="h-9 rounded-lg bg-blue-700 px-4 text-xs font-semibold text-white hover:bg-blue-800"
                   >

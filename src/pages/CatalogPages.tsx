@@ -261,6 +261,12 @@ export function ProductDetailPage({
     loadDetail();
   }, [productId]);
 
+  useEffect(() => {
+    if (user?.name) {
+      setReviewerName((prev) => prev || user.name);
+    }
+  }, [user?.name]);
+
   if (loading) {
     return (
       <main className="mx-auto max-w-7xl px-4 py-12 sm:px-6">
@@ -282,6 +288,16 @@ export function ProductDetailPage({
 
   const activeVariant =
     product.variants.find((v) => v.id === selectedVariantId) || product.variants[0];
+  if (!activeVariant) {
+    return (
+      <main className="mx-auto max-w-7xl px-4 py-12 sm:px-6">
+        <p className="text-slate-600">No pack variants available for this product yet.</p>
+        <button type="button" onClick={onBack} className="mt-4 text-sm font-semibold text-blue-700">
+          ← Back to products
+        </button>
+      </main>
+    );
+  }
   const effectivePrice =
     activeVariant.discount_price &&
     activeVariant.discount_price > 0 &&

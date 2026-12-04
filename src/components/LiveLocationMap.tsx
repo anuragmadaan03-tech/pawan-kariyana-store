@@ -1,5 +1,7 @@
-import { ExternalLink, Link2, LocateFixed, MapPin, Navigation } from 'lucide-react';
-import { useState } from 'react';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
+import { Copy, ExternalLink, Link2, LocateFixed, MapPin, Navigation } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 
 export interface GpsPoint {
   lat: number;
@@ -77,49 +79,7 @@ function getPositionPromise(options: PositionOptions): Promise<GeolocationPositi
   });
 }
 
-export async function requestCurrentGpsLocation(): Promise<GpsPoint> {
-  if (typeof navigator === 'undefined' || !navigator.geolocation) {
-    throw new Error('GPS location is not supported in this browser. Pick a Kaithal landmark or paste Google Maps link below.');
-  }
-
-  let pos: GeolocationPosition;
-  try {
-    pos = await getPositionPromise({
-      enableHighAccuracy: true,
-      timeout: 9000,
-      maximumAge: 15000,
-    });
-  } catch (err) {
-    const geoErr = err as GeolocationPositionError;
-    if (geoErr?.code === 1) {
-      throw new Error(
-        'Location permission denied in browser. Allow Location permission, or tap a Kaithal landmark / paste your Google Maps link below.'
-      );
-    }
-    // Automatic low-accuracy network/Wi-Fi fallback when GPS satellite times out indoors
-    try {
-      pos = await getPositionPromise({
-        enableHighAccuracy: false,
-        timeout: 10000,
-        maximumAge: 60000,
-      });
-    } catch (fallbackErr) {
-      const fb = fallbackErr as GeolocationPositionError;
-      if (fb?.code === 1) {
-        throw new Error(
-          'Location permission denied. Allow Location permission or select a Kaithal landmark / paste Google Maps pin below.'
-        );
-      }
-      throw new Error(
-        'Unable to detect live GPS indoors. Select nearest Kaithal landmark or paste Google Maps link below.'
-      );
-    }
-  }
-
-  const lat = Number(pos.coords.latitude.toFixed(6));
-  const lng = Number(pos.coords.longitude.toFixed(6));
-  let address = '';
-
+async function reverseGeocodeSafe(lat: number, lng: number): Promise<string> {
   try {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 3500);
@@ -133,13 +93,55 @@ export async function requestCurrentGpsLocation(): Promise<GpsPoint> {
     clearTimeout(timer);
     if (resp.ok) {
       const data = (await resp.json()) as { display_name?: string };
-      if (data.display_name) {
-        address = data.display_name;
-      }
+      if (data.display_name) return data.display_name;
     }
   } catch {
-    // Non-blocking: exact GPS coordinates are already captured
+    // Non-blocking fallback
   }
+  return '';
+}
+
+export async function requestCurrentGpsLocation(): Promise<GpsPoint> {
+  if (typeof navigator === 'undefined' || !navigator.geolocation) {
+    throw new Error('Browser GPS not supported here. Tap directly on the Kaithal map below to drop your pin.');
+  }
+
+  let pos: GeolocationPosition;
+  try {
+    pos = await getPositionPromise({
+      enableHighAccuracy: true,
+      timeout: 8000,
+      maximumAge: 15000,
+    });
+  } catch (err) {
+    const geoErr = err as GeolocationPositionError;
+    if (geoErr?.code === 1) {
+      throw new Error(
+        'Location permission blocked in browser. Tap directly on the Kaithal map below or pick a Kaithal landmark.'
+      );
+    }
+    try {
+      pos = await getPositionPromise({
+        enableHighAccuracy: false,
+        timeout: 9000,
+        maximumAge: 60000,
+      });
+    } catch (fallbackErr) {
+      const fb = fallbackErr as GeolocationPositionError;
+      if (fb?.code === 1) {
+        throw new Error(
+          'Location permission blocked. Tap directly on the Kaithal map below or pick a Kaithal landmark.'
+        );
+      }
+      throw new Error(
+        'Live GPS signal weak indoors. Tap directly on the Kaithal map below to drop your exact pin.'
+      );
+    }
+  }
+
+  const lat = Number(pos.coords.latitude.toFixed(6));
+  const lng = Number(pos.coords.longitude.toFixed(6));
+  const address = await reverseGeocodeSafe(lat, lng);
 
   return { lat, lng, address };
 }
@@ -155,22 +157,182 @@ export function computeDistanceKm(lat1: number, lng1: number, lat2: number, lng2
   return Number((R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))).toFixed(2));
 }
 
-function buildOsmEmbedUrl(lat: number, lng: number, otherLat?: number | null, otherLng?: number | null): string {
-  const hasOther =
-    typeof otherLat === 'number' &&
-    typeof otherLng === 'number' &&
-    Number.isFinite(otherLat) &&
-    Number.isFinite(otherLng) &&
-    Math.abs(otherLat - lat) < 0.4 &&
-    Math.abs(otherLng - lng) < 0.4;
+function createPinIcon(color: '#1d4ed8' | '#059669' | '#dc2626', labelText: string) {
+  return L.divIcon({
+    className: 'pks-leaflet-pin',
+    html: `
+      <div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-100%);">
+        <span style="background:${color};color:#fff;font-size:10px;font-weight:700;padding:2px 6px;border-radius:6px;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,0.28);margin-bottom:2px;">${labelText}</span>
+        <svg width="26" height="34" viewBox="0 0 24 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <path d="M12 0C5.37 0 0 5.37 0 12c0 8.5 12 20 12 20s12-11.5 12-20C24 5.37 18.63 0 12 0z" fill="${color}" stroke="#ffffff" stroke-width="2"/>
+          <circle cx="12" cy="11.5" r="4.5" fill="#ffffff"/>
+        </svg>
+      </div>
+    `,
+    iconSize: [0, 0],
+    iconAnchor: [0, 0],
+  });
+}
 
-  const minLat = hasOther ? Math.min(lat, otherLat!) - 0.005 : lat - 0.006;
-  const maxLat = hasOther ? Math.max(lat, otherLat!) + 0.005 : lat + 0.006;
-  const minLng = hasOther ? Math.min(lng, otherLng!) - 0.006 : lng - 0.007;
-  const maxLng = hasOther ? Math.max(lng, otherLng!) + 0.006 : lng + 0.007;
+function InteractiveLeafletCanvas({
+  lat,
+  lng,
+  primaryLabel = 'Selected Pin',
+  otherLat,
+  otherLng,
+  otherLabel,
+  interactive = false,
+  onPick,
+  heightClass = 'h-48',
+}: {
+  lat: number;
+  lng: number;
+  primaryLabel?: string;
+  otherLat?: number | null;
+  otherLng?: number | null;
+  otherLabel?: string;
+  interactive?: boolean;
+  onPick?: (coords: { lat: number; lng: number }) => void;
+  heightClass?: string;
+}) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<L.Map | null>(null);
+  const primaryMarkerRef = useRef<L.Marker | null>(null);
+  const otherMarkerRef = useRef<L.Marker | null>(null);
+  const routeLineRef = useRef<L.Polyline | null>(null);
+  const onPickRef = useRef(onPick);
+  onPickRef.current = onPick;
 
-  const bbox = [minLng, minLat, maxLng, maxLat].map((n) => n.toFixed(6)).join('%2C');
-  return `https://www.openstreetmap.org/export/embed.html?bbox=${bbox}&layer=mapnik&marker=${lat.toFixed(6)}%2C${lng.toFixed(6)}`;
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const map = L.map(el, {
+      center: [lat, lng],
+      zoom: 15,
+      zoomControl: true,
+      attributionControl: false,
+    });
+
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      crossOrigin: true,
+    }).addTo(map);
+
+    const primaryMarker = L.marker([lat, lng], {
+      draggable: interactive,
+      icon: createPinIcon('#1d4ed8', primaryLabel),
+    }).addTo(map);
+
+    if (interactive) {
+      primaryMarker.on('dragend', () => {
+        const pos = primaryMarker.getLatLng();
+        onPickRef.current?.({
+          lat: Number(pos.lat.toFixed(6)),
+          lng: Number(pos.lng.toFixed(6)),
+        });
+      });
+
+      map.on('click', (e: L.LeafletMouseEvent) => {
+        const nextLat = Number(e.latlng.lat.toFixed(6));
+        const nextLng = Number(e.latlng.lng.toFixed(6));
+        primaryMarker.setLatLng([nextLat, nextLng]);
+        onPickRef.current?.({ lat: nextLat, lng: nextLng });
+      });
+    }
+
+    mapRef.current = map;
+    primaryMarkerRef.current = primaryMarker;
+
+    const timer = setTimeout(() => {
+      map.invalidateSize();
+    }, 150);
+
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => {
+            map.invalidateSize();
+          })
+        : null;
+    resizeObserver?.observe(el);
+
+    return () => {
+      clearTimeout(timer);
+      resizeObserver?.disconnect();
+      map.remove();
+      mapRef.current = null;
+      primaryMarkerRef.current = null;
+      otherMarkerRef.current = null;
+      routeLineRef.current = null;
+    };
+  }, [interactive]);
+
+  // Keep markers, route line, and bounds synced without recreating the map instance
+  useEffect(() => {
+    const map = mapRef.current;
+    const primaryMarker = primaryMarkerRef.current;
+    if (!map || !primaryMarker) return;
+
+    primaryMarker.setLatLng([lat, lng]);
+    primaryMarker.setIcon(createPinIcon('#1d4ed8', primaryLabel));
+
+    const hasOther =
+      typeof otherLat === 'number' &&
+      typeof otherLng === 'number' &&
+      Number.isFinite(otherLat) &&
+      Number.isFinite(otherLng);
+
+    if (hasOther) {
+      if (!otherMarkerRef.current) {
+        otherMarkerRef.current = L.marker([otherLat!, otherLng!], {
+          icon: createPinIcon('#059669', otherLabel || 'Store'),
+        }).addTo(map);
+      } else {
+        otherMarkerRef.current.setLatLng([otherLat!, otherLng!]);
+        otherMarkerRef.current.setIcon(createPinIcon('#059669', otherLabel || 'Store'));
+      }
+
+      const points: L.LatLngExpression[] = [
+        [lat, lng],
+        [otherLat!, otherLng!],
+      ];
+      if (!routeLineRef.current) {
+        routeLineRef.current = L.polyline(points, {
+          color: '#1d4ed8',
+          weight: 3,
+          dashArray: '6, 6',
+          opacity: 0.75,
+        }).addTo(map);
+      } else {
+        routeLineRef.current.setLatLngs(points);
+      }
+
+      const dist = computeDistanceKm(lat, lng, otherLat!, otherLng!);
+      if (dist > 0.05 && dist < 50) {
+        map.fitBounds(L.latLngBounds(points), { padding: [36, 36], maxZoom: 16 });
+      } else {
+        map.setView([lat, lng], Math.max(map.getZoom(), 15));
+      }
+    } else {
+      if (otherMarkerRef.current) {
+        otherMarkerRef.current.remove();
+        otherMarkerRef.current = null;
+      }
+      if (routeLineRef.current) {
+        routeLineRef.current.remove();
+        routeLineRef.current = null;
+      }
+      map.setView([lat, lng], Math.max(map.getZoom(), 15));
+    }
+  }, [lat, lng, primaryLabel, otherLat, otherLng, otherLabel]);
+
+  return (
+    <div
+      ref={containerRef}
+      className={`relative z-0 w-full bg-slate-100 ${heightClass}`}
+      style={{ minHeight: '160px' }}
+    />
+  );
 }
 
 export function LiveLocationPreview({
@@ -192,6 +354,8 @@ export function LiveLocationPreview({
   otherLabel?: string;
   heightClass?: string;
 }) {
+  const [copiedCoords, setCopiedCoords] = useState(false);
+
   const hasOther =
     typeof otherLat === 'number' &&
     typeof otherLng === 'number' &&
@@ -216,14 +380,26 @@ export function LiveLocationPreview({
             </span>
           )}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              navigator.clipboard?.writeText(`https://maps.google.com/?q=${lat.toFixed(6)},${lng.toFixed(6)}`);
+              setCopiedCoords(true);
+              setTimeout(() => setCopiedCoords(false), 1500);
+            }}
+            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+          >
+            <Copy className="h-3 w-3" />
+            <span>{copiedCoords ? 'Copied Link' : 'Copy Map Link'}</span>
+          </button>
           <a
             href={googleViewUrl}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1 font-semibold text-blue-700 hover:underline"
           >
-            <span>Open Map</span>
+            <span>Open Google Map</span>
             <ExternalLink className="h-3 w-3" />
           </a>
           <a
@@ -242,14 +418,17 @@ export function LiveLocationPreview({
         <p className="border-b border-slate-100 bg-blue-50/40 px-3 py-1.5 text-xs text-slate-700">{subtitle}</p>
       )}
 
-      <iframe
-        key={`${lat.toFixed(5)}-${lng.toFixed(5)}-${otherLat ?? ''}-${otherLng ?? ''}`}
-        title={title}
-        src={buildOsmEmbedUrl(lat, lng, otherLat, otherLng)}
-        className={`w-full border-0 ${heightClass}`}
-        loading="lazy"
+      <InteractiveLeafletCanvas
+        lat={lat}
+        lng={lng}
+        primaryLabel={title.includes('Delivery Partner') ? 'Delivery Partner' : 'Location'}
+        otherLat={otherLat}
+        otherLng={otherLng}
+        otherLabel={otherLabel}
+        heightClass={heightClass}
       />
-      <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-3 py-1 font-mono text-[11px] text-slate-500">
+
+      <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-3 py-1.5 font-mono text-[11px] text-slate-600">
         <span>
           GPS Pin: {lat.toFixed(6)}, {lng.toFixed(6)}
         </span>
@@ -268,9 +447,9 @@ export function GpsLocationPicker({
   lng,
   note,
   onChange,
-  title = 'Live GPS Location & Address (Two-Way Live Tracking)',
-  subtitle = 'Share your live GPS pin or pick your Kaithal area so the delivery partner finds you fast.',
-  previewTitle = 'Your Live Delivery Pin (Visible to Store & Delivery Partner)',
+  title = 'Live GPS Location & Interactive Kaithal Map',
+  subtitle = 'Tap Detect GPS, or directly tap/drag your pin anywhere on the Kaithal map below.',
+  previewTitle = 'Tap Map or Drag Blue Pin to Exact Delivery Spot',
 }: {
   lat: number | null;
   lng: number | null;
@@ -281,12 +460,17 @@ export function GpsLocationPicker({
   previewTitle?: string;
 }) {
   const [gpsLoading, setGpsLoading] = useState(false);
-  const [gpsError, setGpsError] = useState('');
+  const [gpsStatus, setGpsStatus] = useState('');
   const [mapLinkInput, setMapLinkInput] = useState('');
+  const [showInteractiveMap, setShowInteractiveMap] = useState(true);
+
+  const activeLat = lat ?? STORE_DEFAULT_GPS.lat;
+  const activeLng = lng ?? STORE_DEFAULT_GPS.lng;
 
   async function handleDetectGps() {
-    setGpsError('');
+    setGpsStatus('');
     setGpsLoading(true);
+    setShowInteractiveMap(true);
     try {
       const point = await requestCurrentGpsLocation();
       onChange({
@@ -294,26 +478,58 @@ export function GpsLocationPicker({
         lng: point.lng,
         note: point.address || note || 'Live GPS pin captured',
       });
+      setGpsStatus('Live GPS detected! You can fine-tune by tapping on the map below.');
     } catch (err) {
-      setGpsError(err instanceof Error ? err.message : 'Unable to detect GPS location.');
+      // Auto-select Kaithal center if pin wasn't set so map works immediately
+      if (lat === null || lng === null) {
+        onChange({
+          lat: STORE_DEFAULT_GPS.lat,
+          lng: STORE_DEFAULT_GPS.lng,
+          note: note || STORE_DEFAULT_GPS.address || 'Ashoka Garden Colony, Kaithal',
+        });
+      }
+      setGpsStatus(
+        err instanceof Error
+          ? err.message
+          : 'GPS unavailable — interactive Kaithal map is open below, tap anywhere to set your pin.'
+      );
     } finally {
       setGpsLoading(false);
     }
   }
 
+  async function handleMapTap(coords: { lat: number; lng: number }) {
+    onChange({
+      lat: coords.lat,
+      lng: coords.lng,
+      note: note || `Pinned at ${coords.lat}, ${coords.lng} (Kaithal)`,
+    });
+    setGpsStatus(`Pin updated to ${coords.lat}, ${coords.lng}`);
+    const addr = await reverseGeocodeSafe(coords.lat, coords.lng);
+    if (addr) {
+      onChange({
+        lat: coords.lat,
+        lng: coords.lng,
+        note: addr,
+      });
+    }
+  }
+
   function handleApplyLink() {
-    setGpsError('');
+    setGpsStatus('');
     const parsed = parseLocationInput(mapLinkInput);
     if (!parsed) {
-      setGpsError('Could not read coordinates. Paste a Google Maps share link or "29.7984, 76.4048".');
+      setGpsStatus('Could not read coordinates. Paste a Google Maps link or "29.7984, 76.4048".');
       return;
     }
+    setShowInteractiveMap(true);
     onChange({
       lat: parsed.lat,
       lng: parsed.lng,
       note: note || `Pinned at ${parsed.lat}, ${parsed.lng}`,
     });
     setMapLinkInput('');
+    setGpsStatus('Google Maps link pin applied!');
   }
 
   return (
@@ -326,7 +542,7 @@ export function GpsLocationPicker({
           </p>
           <p className="text-xs text-slate-600">{subtitle}</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             disabled={gpsLoading}
@@ -335,6 +551,13 @@ export function GpsLocationPicker({
           >
             <LocateFixed className="h-3.5 w-3.5" />
             <span>{gpsLoading ? 'Detecting GPS...' : lat !== null ? 'Refresh Live GPS' : 'Detect My Live GPS'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowInteractiveMap((v) => !v)}
+            className="h-9 rounded-lg border border-blue-300 bg-white px-3 text-xs font-semibold text-blue-800 hover:bg-blue-50"
+          >
+            {showInteractiveMap ? 'Hide Map' : 'Open GPS Map'}
           </button>
           {lat !== null && (
             <button
@@ -348,10 +571,10 @@ export function GpsLocationPicker({
         </div>
       </div>
 
-      {/* Quick Kaithal Area Landmarks fallback when indoors / permission blocked */}
+      {/* Quick Kaithal Area Landmarks */}
       <div>
-        <p className="text-[11px] font-semibold text-slate-600 mb-1.5">
-          Quick Kaithal Area Pins (if GPS signal is weak indoors):
+        <p className="mb-1.5 text-[11px] font-semibold text-slate-600">
+          Quick Kaithal Area Pins (1-tap jump on map):
         </p>
         <div className="flex flex-wrap gap-1.5">
           {KAITHAL_LANDMARK_PINS.map((pin) => (
@@ -359,7 +582,8 @@ export function GpsLocationPicker({
               key={pin.label}
               type="button"
               onClick={() => {
-                setGpsError('');
+                setGpsStatus(`Map centered on ${pin.label}`);
+                setShowInteractiveMap(true);
                 onChange({ lat: pin.lat, lng: pin.lng, note: note || pin.note });
               }}
               className="rounded-md border border-blue-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-blue-800 hover:bg-blue-100"
@@ -369,6 +593,54 @@ export function GpsLocationPicker({
           ))}
         </div>
       </div>
+
+      {/* Interactive Always-Working Map (Click/Tap or Drag Pin) */}
+      {showInteractiveMap && (
+        <div className="overflow-hidden rounded-xl border border-blue-200 bg-white shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50 px-3 py-2 text-xs">
+            <span className="font-semibold text-slate-800">
+              {previewTitle}
+            </span>
+            <div className="flex items-center gap-2">
+              {lat !== null && lng !== null && (
+                <span className="rounded bg-emerald-100 px-2 py-0.5 font-mono text-[11px] font-bold text-emerald-800">
+                  {computeDistanceKm(activeLat, activeLng, STORE_DEFAULT_GPS.lat, STORE_DEFAULT_GPS.lng)} km from Store
+                </span>
+              )}
+              <a
+                href={`https://www.google.com/maps/search/?api=1&query=${activeLat},${activeLng}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-semibold text-blue-700 hover:underline"
+              >
+                <span>Google Maps</span>
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            </div>
+          </div>
+
+          <InteractiveLeafletCanvas
+            lat={activeLat}
+            lng={activeLng}
+            primaryLabel={lat !== null ? 'Your Pin (Drag/Tap)' : 'Tap Anywhere to Set Pin'}
+            otherLat={STORE_DEFAULT_GPS.lat}
+            otherLng={STORE_DEFAULT_GPS.lng}
+            otherLabel="Pawan Karyana Store"
+            interactive
+            onPick={handleMapTap}
+            heightClass="h-56"
+          />
+
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-3 py-1.5 text-[11px] text-slate-600">
+            <span>
+              Tip: Apne ghar/gali par map me kahin bhi <strong>tap karein</strong> ya blue pin drag karein.
+            </span>
+            <span className="font-mono font-semibold text-slate-800">
+              {lat !== null && lng !== null ? `${lat.toFixed(5)}, ${lng.toFixed(5)}` : 'Default: Store HQ (Tap map to pin)'}
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Paste Google Maps Link or Lat,Lng */}
       <div className="flex flex-wrap gap-2">
@@ -402,21 +674,10 @@ export function GpsLocationPicker({
         />
       </div>
 
-      {gpsError && (
-        <p className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">{gpsError}</p>
-      )}
-
-      {lat !== null && lng !== null && (
-        <LiveLocationPreview
-          title={previewTitle}
-          lat={lat}
-          lng={lng}
-          subtitle={note || undefined}
-          otherLat={STORE_DEFAULT_GPS.lat}
-          otherLng={STORE_DEFAULT_GPS.lng}
-          otherLabel="Pawan Karyana Store"
-          heightClass="h-44"
-        />
+      {gpsStatus && (
+        <p className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs font-medium text-amber-950">
+          {gpsStatus}
+        </p>
       )}
     </div>
   );

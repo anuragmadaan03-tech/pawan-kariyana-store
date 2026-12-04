@@ -77,6 +77,7 @@ export function MyAccountPage({
   const [addrStreet, setAddrStreet] = useState('');
   const [addrLocality, setAddrLocality] = useState('Ashoka Garden Colony, Kaithal');
   const [addrPin, setAddrPin] = useState('136027');
+  const [addrFeedback, setAddrFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // New Complaint Form
   const [compType, setCompType] = useState('Delivery Issue');
@@ -123,26 +124,36 @@ export function MyAccountPage({
 
   async function handleSaveAddress(e: React.FormEvent) {
     e.preventDefault();
-    await apiRequest('/api/customer/addresses', {
-      method: 'POST',
-      token,
-      body: { label: addrLabel, street: addrStreet, locality: addrLocality, pincode: addrPin, isDefault: true },
-    });
-    setAddrStreet('');
-    await loadAccountData();
+    setAddrFeedback(null);
+    try {
+      await apiRequest('/api/customer/addresses', {
+        method: 'POST',
+        token,
+        body: { label: addrLabel, street: addrStreet, locality: addrLocality, pincode: addrPin, isDefault: true },
+      });
+      setAddrStreet('');
+      setAddrFeedback({ type: 'ok', text: 'Address saved to your Kaithal address book.' });
+      await loadAccountData();
+    } catch (err) {
+      setAddrFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Unable to save address.' });
+    }
   }
 
   async function handleSubmitComplaint(e: React.FormEvent) {
     e.preventDefault();
     setCompFeedback('');
-    await apiRequest('/api/customer/complaints', {
-      method: 'POST',
-      token,
-      body: { orderId: compOrderId || null, type: compType, message: compMsg },
-    });
-    setCompMsg('');
-    setCompFeedback('Your report has been sent to Pawan Karyana Store.');
-    await loadAccountData();
+    try {
+      await apiRequest('/api/customer/complaints', {
+        method: 'POST',
+        token,
+        body: { orderId: compOrderId || null, type: compType, message: compMsg },
+      });
+      setCompMsg('');
+      setCompFeedback('Your report has been sent to Pawan Karyana Store.');
+      await loadAccountData();
+    } catch (err) {
+      setCompFeedback(err instanceof Error ? err.message : 'Unable to submit report. Please try again.');
+    }
   }
 
   return (
@@ -230,8 +241,16 @@ export function MyAccountPage({
                     <button
                       type="button"
                       onClick={async () => {
-                        await apiRequest(`/api/customer/addresses/${addr.id}`, { method: 'DELETE', token });
-                        await loadAccountData();
+                        setAddrFeedback(null);
+                        try {
+                          await apiRequest(`/api/customer/addresses/${addr.id}`, { method: 'DELETE', token });
+                          await loadAccountData();
+                        } catch (err) {
+                          setAddrFeedback({
+                            type: 'err',
+                            text: err instanceof Error ? err.message : 'Unable to delete address.',
+                          });
+                        }
                       }}
                       className="text-slate-400 hover:text-red-600"
                     >
@@ -283,6 +302,11 @@ export function MyAccountPage({
               >
                 Save Address
               </button>
+              {addrFeedback && (
+                <p className={`text-xs font-medium ${addrFeedback.type === 'err' ? 'text-red-600' : 'text-emerald-700'}`}>
+                  {addrFeedback.text}
+                </p>
+              )}
             </form>
           </div>
         )}

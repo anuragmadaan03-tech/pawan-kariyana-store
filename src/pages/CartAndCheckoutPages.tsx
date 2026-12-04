@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   Copy,
   Download,
+  ExternalLink,
   Maximize2,
   Minus,
   PhoneCall,
@@ -441,9 +442,17 @@ export function CheckoutPage({
   const primaryQrSrc = storeInfo?.liveStatus?.settings?.primary_qr_image?.trim() || OFFICIAL_FAMX_SCANNER_SRC;
   const backupQrSrc = storeInfo?.liveStatus?.settings?.backup_qr_image?.trim() || '';
 
+  // Automatically prefer regular bank UPI ID if configured when primary is @fam prepaid wallet
+  useEffect(() => {
+    if (backupUpiId && upiId.toLowerCase().endsWith('@fam')) {
+      setSelectedUpiAccount('backup');
+    }
+  }, [backupUpiId, upiId]);
+
   const activeUpiId = selectedUpiAccount === 'backup' && backupUpiId ? backupUpiId : upiId;
   const activeUploadedQr =
     selectedUpiAccount === 'backup' ? backupQrSrc : primaryQrSrc;
+  const isFamWallet = activeUpiId.toLowerCase().endsWith('@fam');
 
   useEffect(() => {
     if (token) {
@@ -473,7 +482,7 @@ export function CheckoutPage({
     }
   }, [token]);
 
-  // Static VPA QR without pre-filled &am= or &tn= avoids NPCI unsigned dynamic-QR/intent rejections on @fam & P2P VPAs
+  // Static VPA QR without pre-filled &am= or &tn= avoids NPCI unsigned dynamic-QR/intent rejections on P2P VPAs
   const staticUpiPayload = activeUpiId
     ? `upi://pay?pa=${encodeURIComponent(activeUpiId)}&pn=${encodeURIComponent(
         storeInfo?.liveStatus?.settings?.store_name || 'Pawan Karyana Store'
@@ -486,9 +495,10 @@ export function CheckoutPage({
       return;
     }
     QRCode.toDataURL(staticUpiPayload, {
-      width: 240,
-      margin: 2,
-      color: { dark: '#0F172A', light: '#FFFFFF' },
+      width: 280,
+      margin: 4,
+      errorCorrectionLevel: 'H',
+      color: { dark: '#000000', light: '#FFFFFF' },
     })
       .then((url) => setUpiQrDataUrl(url))
       .catch(() => setUpiQrDataUrl(''));
@@ -526,7 +536,9 @@ export function CheckoutPage({
             <div>
               <p className="text-xs text-slate-500">Payment Method</p>
               <p className="font-semibold text-slate-900">
-                {confirmedOrder.payment_method === 'UPI_DIRECT' ? `FamPay UPI (${upiId})` : confirmedOrder.payment_method}
+                {confirmedOrder.payment_method === 'UPI_DIRECT'
+                  ? `UPI (${activeUpiId})`
+                  : confirmedOrder.payment_method}
               </p>
             </div>
             <div>
@@ -857,12 +869,12 @@ export function CheckoutPage({
                 )
               ) : activeUploadedQr ? (
                 <div className="flex flex-col items-center">
-                  <div className="w-52 overflow-hidden rounded-xl border-2 border-slate-900 bg-slate-950 shadow-md">
+                  <div className="w-56 overflow-hidden rounded-xl border-2 border-slate-900 bg-slate-950 p-1.5 shadow-md">
                     <img
                       src={activeUploadedQr}
                       alt={`Store UPI Scanner ${activeUpiId}`}
                       referrerPolicy="no-referrer"
-                      className="h-60 w-full object-cover object-bottom"
+                      className="max-h-64 w-full rounded-lg object-contain"
                     />
                   </div>
                   <button
@@ -880,7 +892,7 @@ export function CheckoutPage({
                 </p>
               )}
 
-              <div className="mt-2.5 flex items-center justify-center gap-2">
+              <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2">
                 <span className="rounded bg-white px-2.5 py-1 font-mono text-sm font-bold text-blue-800 border border-blue-200">
                   {activeUpiId}
                 </span>
@@ -894,18 +906,52 @@ export function CheckoutPage({
                   className="rounded border border-blue-200 bg-white px-2.5 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-50"
                 >
                   <Copy className="inline h-3.5 w-3.5 mr-1" />
-                  {copiedUpi ? 'Copied' : 'Copy UPI'}
+                  {copiedUpi ? 'Copied UPI' : 'Copy UPI ID'}
                 </button>
+                {upiQrDataUrl && (
+                  <a
+                    href={upiQrDataUrl}
+                    download={`pawan-karyana-qr-${activeUpiId}.png`}
+                    className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Save QR</span>
+                  </a>
+                )}
               </div>
 
+              {staticUpiPayload && (
+                <div className="mt-2.5">
+                  <a
+                    href={staticUpiPayload}
+                    className="inline-flex h-9 w-full items-center justify-center gap-2 rounded-lg bg-blue-700 px-3 text-xs font-semibold text-white hover:bg-blue-800"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    <span>Open UPI App (PhonePe / GPay / Paytm / FamPay)</span>
+                  </a>
+                </div>
+              )}
+
               <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-left text-[11px] leading-relaxed text-amber-950">
-                <strong>&ldquo;Exceeded bank limit / Retry with smaller amount&rdquo; aa raha hai?</strong>
+                <strong>&ldquo;Money not debited / Bank limit exceeded&rdquo; dikhe to kya karein?</strong>
                 <br />
-                1) <strong>Gallery se QR screenshot scan na karein</strong> (NPCI uspar ₹2,000 limit lagata hai) —{' '}
-                <strong>Copy UPI</strong> dabakar seedha PhonePe/GPay me <em>&ldquo;Pay to UPI ID&rdquo;</em> karein.
-                <br />
-                2) Agar <strong>@fam</strong> wallet limit ya bank limit kam hai, to niche{' '}
-                <strong>2 Chote Hisso me Pay</strong> karein ya <strong>Chota Amount UPI + Baaki COD</strong> chunein!
+                {isFamWallet && backupUpiId ? (
+                  <>
+                    1) Upar <strong>Bank Backup UPI ({backupUpiId})</strong> chunein (FamPay wallet limit nahi lagegi).
+                    <br />
+                  </>
+                ) : isFamWallet ? (
+                  <>
+                    1) <strong>@fam</strong> wallet par kai baar bank receive limit hoti hai — agar payment fail ho to turant niche <strong>Cash / Pay at Doorstep (COD)</strong> button dabayein!
+                    <br />
+                  </>
+                ) : (
+                  <>
+                    1) <strong>Copy UPI ID</strong> karke PhonePe / GPay me <em>&ldquo;Pay to UPI ID&rdquo;</em> karein.
+                    <br />
+                  </>
+                )}
+                2) Bade bill par <strong>2 Small Parts</strong> ya <strong>Small UPI + COD</strong> chunein, ya 1 click me COD par switch karein.
               </div>
             </div>
 
@@ -1249,12 +1295,12 @@ export function CheckoutPage({
                         </div>
                       ) : (
                         activeUploadedQr && (
-                          <div className="w-40 shrink-0 overflow-hidden rounded-xl border border-slate-900 bg-slate-950 shadow-sm">
+                          <div className="w-44 shrink-0 overflow-hidden rounded-xl border border-slate-900 bg-slate-950 p-1 shadow-sm">
                             <img
                               src={activeUploadedQr}
                               alt={`Pawan Karyana Store UPI Scanner ${activeUpiId}`}
                               referrerPolicy="no-referrer"
-                              className="h-44 w-full object-cover object-bottom"
+                              className="max-h-48 w-full rounded object-contain"
                             />
                           </div>
                         )

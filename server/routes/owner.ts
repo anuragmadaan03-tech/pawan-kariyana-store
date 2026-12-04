@@ -258,14 +258,19 @@ ownerRouter.post('/owner/categories', (req: AuthedRequest, res) => {
 ownerRouter.put('/owner/categories/:id', (req: AuthedRequest, res) => {
   const id = Number(req.params.id);
   const { name, description, sortOrder, isActive } = req.body || {};
+  const cleanName = String(name || '').trim();
+  if (!cleanName) {
+    res.status(400).json({ error: 'Category name cannot be empty.' });
+    return;
+  }
   db.prepare('UPDATE categories SET name = ?, description = ?, sort_order = ?, is_active = ? WHERE id = ?').run(
-    String(name || '').trim(),
+    cleanName,
     String(description || '').trim(),
     Number(sortOrder) || 0,
     isActive === false ? 0 : 1,
     id
   );
-  logAudit('owner', req.user!.name, 'UPDATE_CATEGORY', 'category', id, String(name || ''));
+  logAudit('owner', req.user!.name, 'UPDATE_CATEGORY', 'category', id, cleanName);
   res.json({ category: db.prepare('SELECT * FROM categories WHERE id = ?').get(id) });
 });
 
@@ -625,6 +630,12 @@ ownerRouter.post('/owner/bill-scanner/approve', (req: AuthedRequest, res) => {
     return;
   }
 
+  const includedItems = items.filter((item) => item && item.included !== false);
+  if (includedItems.length === 0) {
+    res.status(400).json({ error: 'Select at least one bill item to approve and update inventory.' });
+    return;
+  }
+
   const result = db.transaction(() => {
     const invIns = db
       .prepare(
@@ -641,7 +652,7 @@ ownerRouter.post('/owner/bill-scanner/approve', (req: AuthedRequest, res) => {
         Number(gstTotal) || 0,
         Number(discountTotal) || 0,
         Number(totalAmount) || 0,
-        JSON.stringify(items),
+        JSON.stringify(includedItems),
         req.user!.name
       );
 
@@ -653,9 +664,7 @@ ownerRouter.post('/owner/bill-scanner/approve', (req: AuthedRequest, res) => {
     let updatedCount = 0;
     let createdCount = 0;
 
-    for (const item of items) {
-      if (item.included === false) continue;
-
+    for (const item of includedItems) {
       const qty = Math.max(1, Math.round(Number(item.quantity) || 1));
       const purchaseRate = Math.max(0, Number(item.purchaseRate) || 0);
       const gstPercent = Number(item.gstPercent) || 0;
@@ -702,10 +711,31 @@ ownerRouter.post('/owner/bill-scanner/approve', (req: AuthedRequest, res) => {
         }
       }
 
-      // Create new product + variant
-      const matchedCat = db
-        .prepare('SELECT id FROM categories WHERE LOWER(name) LIKE ? AND is_active = 1 LIMIT 1')
-        .get(`%${String(item.categorySuggestion || '').toLowerCase().split(' ')[0]}%`) as { id: number } | undefined;
+      // Resolve category: explicit categoryId -> exact category name -> keyword fallback
+      let resolvedCatId: number | null = null;
+      if (item.categoryId) {
+        const byId = db
+          .prepare('SELECT id FROM categories WHERE id = ? AND is_active = 1 LIMIT 1')
+          .get(Number(item.categoryId)) as { id: number } | undefined;
+        if (byId) resolvedCatId = byId.id;
+      }
+      if (!resolvedCatId && item.categorySuggestion) {
+        const catSuggestion = String(item.categorySuggestion).trim().toLowerCase();
+        const exactCat = db
+          .prepare('SELECT id FROM categories WHERE LOWER(name) = ? AND is_active = 1 LIMIT 1')
+          .get(catSuggestion) as { id: number } | undefined;
+        if (exactCat) {
+          resolvedCatId = exactCat.id;
+        } else {
+          const firstWord = catSuggestion.split(/\s+/)[0] || '';
+          if (firstWord) {
+            const likeCat = db
+              .prepare('SELECT id FROM categories WHERE LOWER(name) LIKE ? AND is_active = 1 LIMIT 1')
+              .get(`%${firstWord}%`) as { id: number } | undefined;
+            if (likeCat) resolvedCatId = likeCat.id;
+          }
+        }
+      }
 
       const prodRes = db
         .prepare(
@@ -715,7 +745,7 @@ ownerRouter.post('/owner/bill-scanner/approve', (req: AuthedRequest, res) => {
         .run(
           itemName,
           String(item.brand || '').trim(),
-          matchedCat?.id || defaultCategory.id,
+          resolvedCatId || defaultCategory.id,
           `Added from wholesaler invoice ${invoiceNumber || ''}`.trim(),
           gstPercent
         );

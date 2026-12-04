@@ -151,7 +151,9 @@ export function OwnerDashboardPage({
 
   useEffect(() => {
     if (user?.role === 'owner' && token) {
-      loadDashboardAll().catch(() => {});
+      loadDashboardAll().catch((err) =>
+        setDashboardError(err instanceof Error ? err.message : 'Unable to load owner dashboard data.')
+      );
     }
   }, [user, token]);
 
@@ -567,6 +569,25 @@ export function OwnerDashboardPage({
                 </div>
               )}
 
+              {liveStatus?.settings?.upi_id?.toLowerCase().endsWith('@fam') &&
+                !liveStatus?.settings?.backup_upi_id && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-900">
+                    <div className="flex items-center gap-2 font-semibold">
+                      <CreditCard className="h-4 w-4 text-red-700 shrink-0" />
+                      <span>
+                        UPI Alert: @fam wallet par customers ko &ldquo;Bank limit exceeded&rdquo; error aa sakta hai. Apna Bank UPI ID (@ybl / @oksbi / @paytm) add karein.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSection('payments')}
+                      className="font-bold text-red-800 underline"
+                    >
+                      Set Bank UPI Now →
+                    </button>
+                  </div>
+                )}
+
               {/* Recent Orders */}
               <div className="rounded-xl border border-slate-200 bg-white p-5">
                 <div className="flex items-center justify-between border-b border-slate-100 pb-3">
@@ -621,6 +642,7 @@ export function OwnerDashboardPage({
             <BillScannerPanel
               token={token}
               products={ownerProducts}
+              categories={ownerCategories}
               onInventoryUpdated={async () => {
                 await Promise.all([loadDashboardAll(), onRefreshPublicStore()]);
               }}
