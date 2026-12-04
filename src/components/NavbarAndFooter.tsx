@@ -13,23 +13,14 @@ interface NavbarProps {
   onSearchSubmit: () => void;
 }
 
-export function StoreLogoMark() {
+export function StoreLogoMark({ sizeClass = 'h-9 w-9' }: { sizeClass?: string }) {
   return (
-    <svg viewBox="0 0 36 36" className="h-8 w-8 shrink-0" aria-hidden="true">
-      <rect width="36" height="36" rx="9" fill="#1D4ED8" />
-      <path
-        d="M11 14h14l-1.4 11.5a2 2 0 0 1-2 1.75h-7.2a2 2 0 0 1-2-1.75L11 14Z"
-        fill="#FFFFFF"
-      />
-      <path
-        d="M14.5 14v-1.8a3.5 3.5 0 0 1 7 0V14"
-        fill="none"
-        stroke="#BFDBFE"
-        strokeWidth="2.2"
-        strokeLinecap="round"
-      />
-      <circle cx="18" cy="20.5" r="2.2" fill="#1D4ED8" />
-    </svg>
+    <img
+      src="/src/assets/images/pawan_karyana_logo_1796373221571.jpg"
+      alt="Pawan Karyana Store Logo"
+      referrerPolicy="no-referrer"
+      className={`${sizeClass} shrink-0 rounded-lg border border-slate-200 bg-white object-cover`}
+    />
   );
 }
 
@@ -266,7 +257,9 @@ export function Footer({
   const settings = storeInfo?.liveStatus?.settings;
   const phone = settings?.phone || '9817041116';
   const wa = settings?.whatsapp_number || '9817041116';
-  const address = settings?.address || 'Main Bazaar, Near Sabzi Mandi, Kaithal, Haryana 136027';
+  const address =
+    settings?.address ||
+    'Ashoka Garden Colony, Gali No. 9, Jat School Gate No. 4 Samne Wali Gali, Luminous Center ke Samne, Pawan Karyana Store, Kaithal, Haryana 136027';
 
   return (
     <footer className="border-t border-slate-200 bg-slate-50 text-slate-600">

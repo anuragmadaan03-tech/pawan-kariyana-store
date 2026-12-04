@@ -219,6 +219,21 @@ export interface OrderItem {
   line_total: number;
 }
 
+export interface OrderFeedback {
+  id: number;
+  order_id: number;
+  customer_name: string;
+  customer_phone: string;
+  overall_rating: number;
+  delivery_rating: number;
+  review_comment: string;
+  has_complaint: number;
+  complaint_type: string;
+  complaint_message: string;
+  complaint_id: number | null;
+  created_at: string;
+}
+
 export interface Order {
   id: number;
   order_number: string;
@@ -255,4 +270,5 @@ export interface Order {
   created_at: string;
   updated_at: string;
   items: OrderItem[];
+  feedback?: OrderFeedback | null;
 }

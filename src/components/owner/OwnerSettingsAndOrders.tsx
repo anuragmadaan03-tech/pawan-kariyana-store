@@ -1,4 +1,4 @@
-import { Download, LocateFixed, MapPin, MessageCircle, PhoneCall, Trash2, Truck } from 'lucide-react';
+import { Download, Link2, LocateFixed, MapPin, MessageCircle, PhoneCall, Star, Trash2, Truck } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { apiRequest } from '../../lib/api.ts';
 import { downloadOrderInvoicePdf } from '../../lib/invoicePdf.ts';
@@ -11,7 +11,12 @@ import type {
   Order,
   Product,
 } from '../../types.ts';
-import { LiveLocationPreview, requestCurrentGpsLocation } from '../LiveLocationMap.tsx';
+import {
+  LiveLocationPreview,
+  STORE_DEFAULT_GPS,
+  parseLocationInput,
+  requestCurrentGpsLocation,
+} from '../LiveLocationMap.tsx';
 
 interface PartnerDraft {
   name: string;
@@ -39,8 +44,12 @@ export function OwnerOrdersPanel({
   const [gpsLoadingId, setGpsLoadingId] = useState<number | null>(null);
   const [savingLocId, setSavingLocId] = useState<number | null>(null);
   const [feedbackMap, setFeedbackMap] = useState<Record<number, string>>({});
+  const [linkInputs, setLinkInputs] = useState<Record<number, string>>({});
   const [watchOrderId, setWatchOrderId] = useState<number | null>(null);
   const watchIdRef = useRef<number | null>(null);
+  const watchIntervalRef = useRef<number | null>(null);
+  const partnerDraftsRef = useRef<Record<number, PartnerDraft>>(partnerDrafts);
+  partnerDraftsRef.current = partnerDrafts;
 
   async function loadOrders() {
     const res = await apiRequest<{ orders: Order[] }>('/api/owner/orders', { token });
@@ -68,11 +77,20 @@ export function OwnerOrdersPanel({
     loadOrders().catch(() => {});
   }, [refreshSignal]);
 
+  function stopAllGpsWatches() {
+    if (watchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
+      navigator.geolocation.clearWatch(watchIdRef.current);
+      watchIdRef.current = null;
+    }
+    if (watchIntervalRef.current !== null) {
+      window.clearInterval(watchIntervalRef.current);
+      watchIntervalRef.current = null;
+    }
+  }
+
   useEffect(() => {
     return () => {
-      if (watchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
-        navigator.geolocation.clearWatch(watchIdRef.current);
-      }
+      stopAllGpsWatches();
     };
   }, []);
 
@@ -97,12 +115,21 @@ export function OwnerOrdersPanel({
   }
 
   async function updateOrder(orderId: number, orderStatus: string, paymentStatus?: string) {
-    await apiRequest(`/api/owner/orders/${orderId}/status`, {
-      method: 'PUT',
-      token,
-      body: { orderStatus, paymentStatus },
-    });
-    await Promise.all([loadOrders(), onReloadOverview()]);
+    setFeedbackMap((prev) => ({ ...prev, [orderId]: '' }));
+    try {
+      await apiRequest(`/api/owner/orders/${orderId}/status`, {
+        method: 'PUT',
+        token,
+        body: { orderStatus, paymentStatus },
+      });
+      await Promise.all([loadOrders(), onReloadOverview()]);
+      setFeedbackMap((prev) => ({ ...prev, [orderId]: 'Order stage/payment updated!' }));
+    } catch (err) {
+      setFeedbackMap((prev) => ({
+        ...prev,
+        [orderId]: err instanceof Error ? err.message : 'Unable to update order.',
+      }));
+    }
   }
 
   async function captureOwnerGps(orderId: number) {
@@ -113,11 +140,11 @@ export function OwnerOrdersPanel({
       updateDraft(orderId, {
         lat: String(point.lat),
         lng: String(point.lng),
-        note: point.address || partnerDrafts[orderId]?.note || 'On the way to your location',
+        note: point.address || partnerDraftsRef.current[orderId]?.note || 'On the way to your location',
       });
       setFeedbackMap((prev) => ({
         ...prev,
-        [orderId]: 'Live GPS detected! Click "Save & Share Location" to push to customer.',
+        [orderId]: 'Live GPS detected! Click "Save & Share Partner Location" to push to customer.',
       }));
     } catch (err) {
       setFeedbackMap((prev) => ({
@@ -130,7 +157,7 @@ export function OwnerOrdersPanel({
   }
 
   async function saveDeliveryPartnerLocation(orderId: number, silent = false) {
-    const draft = partnerDrafts[orderId];
+    const draft = partnerDraftsRef.current[orderId];
     if (!draft) return;
     if (!silent) setSavingLocId(orderId);
     try {
@@ -166,12 +193,29 @@ export function OwnerOrdersPanel({
     }
   }
 
+  function pushLivePartnerCoords(orderId: number, lat: string, lng: string) {
+    const draft = partnerDraftsRef.current[orderId];
+    updateDraft(orderId, { lat, lng });
+    apiRequest(`/api/owner/orders/${orderId}/delivery-partner`, {
+      method: 'PUT',
+      token,
+      body: {
+        deliveryPartnerName: draft?.name || 'Pawan Store Delivery',
+        deliveryPartnerPhone: draft?.phone || liveStatus?.settings?.phone || '9817041116',
+        deliveryPartnerLat: lat,
+        deliveryPartnerLng: lng,
+        deliveryPartnerLocationNote: draft?.note || 'Live on delivery route',
+        markOutForDelivery: false,
+        notifyCustomer: false,
+      },
+    })
+      .then(() => loadOrders())
+      .catch(() => {});
+  }
+
   function toggleAutoLiveWatch(orderId: number) {
     if (watchOrderId === orderId) {
-      if (watchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
-        navigator.geolocation.clearWatch(watchIdRef.current);
-      }
-      watchIdRef.current = null;
+      stopAllGpsWatches();
       setWatchOrderId(null);
       setFeedbackMap((prev) => ({ ...prev, [orderId]: 'Stopped continuous live GPS broadcast.' }));
       return;
@@ -182,12 +226,10 @@ export function OwnerOrdersPanel({
       return;
     }
 
-    if (watchIdRef.current !== null) {
-      navigator.geolocation.clearWatch(watchIdRef.current);
-    }
-
+    stopAllGpsWatches();
     setWatchOrderId(orderId);
     let lastSentAt = 0;
+
     watchIdRef.current = navigator.geolocation.watchPosition(
       (pos) => {
         const now = Date.now();
@@ -196,32 +238,33 @@ export function OwnerOrdersPanel({
         updateDraft(orderId, { lat, lng });
         if (now - lastSentAt >= 12000) {
           lastSentAt = now;
-          const draft = partnerDrafts[orderId];
-          apiRequest(`/api/owner/orders/${orderId}/delivery-partner`, {
-            method: 'PUT',
-            token,
-            body: {
-              deliveryPartnerName: draft?.name || 'Pawan Store Delivery',
-              deliveryPartnerPhone: draft?.phone || liveStatus?.settings?.phone || '9817041116',
-              deliveryPartnerLat: lat,
-              deliveryPartnerLng: lng,
-              deliveryPartnerLocationNote: draft?.note || 'Live on delivery route',
-              markOutForDelivery: false,
-              notifyCustomer: false,
-            },
-          })
-            .then(() => loadOrders())
-            .catch(() => {});
+          pushLivePartnerCoords(orderId, lat, lng);
         }
       },
       (err) => {
-        setFeedbackMap((prev) => ({
-          ...prev,
-          [orderId]: err.message || 'Live GPS tracking permission denied.',
-        }));
-        setWatchOrderId(null);
+        if (err.code === 1) {
+          stopAllGpsWatches();
+          setFeedbackMap((prev) => ({
+            ...prev,
+            [orderId]: 'Live GPS permission denied. Allow location or paste Google Maps link below.',
+          }));
+          setWatchOrderId(null);
+          return;
+        }
+        // Fallback polling using low-accuracy geolocation if high-accuracy watchPosition times out
+        if (watchIdRef.current !== null) {
+          navigator.geolocation.clearWatch(watchIdRef.current);
+          watchIdRef.current = null;
+        }
+        if (watchIntervalRef.current === null) {
+          watchIntervalRef.current = window.setInterval(() => {
+            requestCurrentGpsLocation()
+              .then((pt) => pushLivePartnerCoords(orderId, String(pt.lat), String(pt.lng)))
+              .catch(() => {});
+          }, 12000);
+        }
       },
-      { enableHighAccuracy: true, maximumAge: 10000, timeout: 15000 }
+      { enableHighAccuracy: true, maximumAge: 10000, timeout: 12000 }
     );
     setFeedbackMap((prev) => ({
       ...prev,
@@ -388,14 +431,16 @@ export function OwnerOrdersPanel({
                         type="button"
                         onClick={() =>
                           updateDraft(o.id, {
-                            lat: '29.801500',
-                            lng: '76.399800',
-                            note: draft.note || 'At Pawan Karyana Store, Main Bazaar Kaithal',
+                            lat: String(STORE_DEFAULT_GPS.lat),
+                            lng: String(STORE_DEFAULT_GPS.lng),
+                            note:
+                              draft.note ||
+                              'At Pawan Karyana Store, Ashoka Garden Colony Gali No. 9, Jat School Gate No. 4, Kaithal',
                           })
                         }
                         className="h-8 rounded-lg border border-slate-300 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
                       >
-                        Store Pin (Kaithal)
+                        Store Pin (Ashoka Garden)
                       </button>
                       <button
                         type="button"
@@ -431,9 +476,44 @@ export function OwnerOrdersPanel({
                       type="text"
                       value={draft.note}
                       onChange={(e) => updateDraft(o.id, { note: e.target.value })}
-                      placeholder="Live location note (e.g. Near Pehowa Chowk)"
+                      placeholder="Live location note (e.g. Jat School Gate 4)"
                       className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs sm:col-span-2"
                     />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <div className="relative flex-1 min-w-[200px]">
+                      <Link2 className="pointer-events-none absolute top-1/2 left-2.5 h-3 w-3 -translate-y-1/2 text-slate-400" />
+                      <input
+                        type="text"
+                        value={linkInputs[o.id] || ''}
+                        onChange={(e) => setLinkInputs((prev) => ({ ...prev, [o.id]: e.target.value }))}
+                        placeholder="Paste Google Maps link or lat,lng for partner..."
+                        className="h-8 w-full rounded border border-slate-300 bg-white pr-2 pl-7 text-[11px]"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const parsed = parseLocationInput(linkInputs[o.id] || '');
+                        if (!parsed) {
+                          setFeedbackMap((prev) => ({
+                            ...prev,
+                            [o.id]: 'Invalid link/coordinates. Example: 29.7984, 76.4048',
+                          }));
+                          return;
+                        }
+                        updateDraft(o.id, { lat: String(parsed.lat), lng: String(parsed.lng) });
+                        setLinkInputs((prev) => ({ ...prev, [o.id]: '' }));
+                        setFeedbackMap((prev) => ({
+                          ...prev,
+                          [o.id]: 'Partner coordinates extracted! Click "Save & Share Partner Location".',
+                        }));
+                      }}
+                      className="h-8 rounded border border-slate-300 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                    >
+                      Apply Link
+                    </button>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -441,14 +521,14 @@ export function OwnerOrdersPanel({
                       type="text"
                       value={draft.lat}
                       onChange={(e) => updateDraft(o.id, { lat: e.target.value })}
-                      placeholder="Partner Lat (e.g. 29.8015)"
+                      placeholder="Partner Lat (e.g. 29.7984)"
                       className="h-8 w-36 rounded border border-slate-300 bg-white px-2 font-mono text-[11px]"
                     />
                     <input
                       type="text"
                       value={draft.lng}
                       onChange={(e) => updateDraft(o.id, { lng: e.target.value })}
-                      placeholder="Partner Lng (e.g. 76.3998)"
+                      placeholder="Partner Lng (e.g. 76.4048)"
                       className="h-8 w-36 rounded border border-slate-300 bg-white px-2 font-mono text-[11px]"
                     />
                     <label className="flex items-center gap-1.5 text-[11px] font-medium text-slate-700">
@@ -531,6 +611,27 @@ export function OwnerOrdersPanel({
                     </button>
                   )}
                 </div>
+
+                {o.feedback && (
+                  <div
+                    className={`rounded-lg border p-3 text-xs space-y-1 ${
+                      o.feedback.has_complaint === 1
+                        ? 'border-amber-300 bg-amber-50 text-amber-950'
+                        : 'border-emerald-200 bg-emerald-50 text-emerald-950'
+                    }`}
+                  >
+                    <p className="font-bold">
+                      Customer Delivered Rating: {o.feedback.overall_rating}/5 ★ (Delivery{' '}
+                      {o.feedback.delivery_rating}/5 ★)
+                    </p>
+                    <p>&ldquo;{o.feedback.review_comment}&rdquo;</p>
+                    {o.feedback.has_complaint === 1 && (
+                      <p className="font-semibold text-red-800">
+                        Complaint ({o.feedback.complaint_type}): {o.feedback.complaint_message}
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
             );
           })}
@@ -557,6 +658,8 @@ export function OwnerPaymentsPanel({ token }: { token: string }) {
       created_at: string;
     }>
   >([]);
+  const [msg, setMsg] = useState('');
+  const [errMsg, setErrMsg] = useState('');
 
   async function loadPayments() {
     const res = await apiRequest<{ payments: typeof payments }>('/api/owner/payments', { token });
@@ -564,21 +667,32 @@ export function OwnerPaymentsPanel({ token }: { token: string }) {
   }
 
   useEffect(() => {
-    loadPayments().catch(() => {});
+    loadPayments().catch(() => setErrMsg('Unable to load payment records.'));
   }, []);
 
   async function updatePayment(id: number, status: string, refundStatus: string) {
-    await apiRequest(`/api/owner/payments/${id}`, {
-      method: 'PUT',
-      token,
-      body: { status, refundStatus },
-    });
-    await loadPayments();
+    setMsg('');
+    setErrMsg('');
+    try {
+      await apiRequest(`/api/owner/payments/${id}`, {
+        method: 'PUT',
+        token,
+        body: { status, refundStatus },
+      });
+      await loadPayments();
+      setMsg('Payment & refund status updated!');
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : 'Unable to update payment status.');
+    }
   }
 
   return (
     <div className="space-y-4">
-      <h2 className="font-display text-xl font-bold text-slate-900">Payment & Refund Management</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="font-display text-xl font-bold text-slate-900">Payment &amp; Refund Management</h2>
+        {msg && <span className="text-xs font-semibold text-emerald-700">{msg}</span>}
+        {errMsg && <span className="text-xs font-semibold text-red-600">{errMsg}</span>}
+      </div>
       <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
         <table className="w-full text-left text-xs tabular-nums">
           <thead className="border-b border-slate-200 bg-slate-50 text-slate-600 uppercase">
@@ -662,6 +776,7 @@ export function OwnerDeliveryPanel({
   const [newPin, setNewPin] = useState('');
   const [newLocality, setNewLocality] = useState('');
   const [savedMsg, setSavedMsg] = useState('');
+  const [errMsg, setErrMsg] = useState('');
 
   async function loadDelivery() {
     const res = await apiRequest<{ settings: DeliverySettings; areas: DeliveryArea[] }>('/api/owner/delivery', { token });
@@ -670,29 +785,41 @@ export function OwnerDeliveryPanel({
   }
 
   useEffect(() => {
-    loadDelivery().catch(() => {});
+    loadDelivery().catch(() => setErrMsg('Unable to load delivery configuration.'));
   }, []);
 
-  if (!settings) return null;
+  if (!settings) {
+    return errMsg ? (
+      <p className="rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-700">{errMsg}</p>
+    ) : (
+      <div className="h-48 animate-pulse rounded-xl bg-slate-100" />
+    );
+  }
 
   async function saveSettings(e: React.FormEvent) {
     e.preventDefault();
     if (!settings) return;
-    await apiRequest('/api/owner/delivery/settings', {
-      method: 'PUT',
-      token,
-      body: {
-        deliveryCharge: settings.delivery_charge,
-        freeDeliveryMinOrder: settings.free_delivery_min_order,
-        minOrderAmount: settings.min_order_amount,
-        sameDayDelivery: settings.same_day_delivery === 1,
-        deliveryAvailable: settings.delivery_available === 1,
-        estimatedDeliveryText: settings.estimated_delivery_text,
-        deliveryTimings: settings.delivery_timings,
-      },
-    });
-    setSavedMsg('Delivery charges and settings updated!');
-    await onReloadStoreInfo();
+    setSavedMsg('');
+    setErrMsg('');
+    try {
+      await apiRequest('/api/owner/delivery/settings', {
+        method: 'PUT',
+        token,
+        body: {
+          deliveryCharge: settings.delivery_charge,
+          freeDeliveryMinOrder: settings.free_delivery_min_order,
+          minOrderAmount: settings.min_order_amount,
+          sameDayDelivery: settings.same_day_delivery === 1,
+          deliveryAvailable: settings.delivery_available === 1,
+          estimatedDeliveryText: settings.estimated_delivery_text,
+          deliveryTimings: settings.delivery_timings,
+        },
+      });
+      setSavedMsg('Delivery charges and settings updated!');
+      await onReloadStoreInfo();
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : 'Unable to save delivery settings.');
+    }
   }
 
   return (
@@ -773,6 +900,7 @@ export function OwnerDeliveryPanel({
           Save Delivery Settings
         </button>
         {savedMsg && <p className="text-xs font-semibold text-emerald-700">{savedMsg}</p>}
+        {errMsg && <p className="text-xs font-semibold text-red-600">{errMsg}</p>}
       </form>
 
       <div className="rounded-xl border border-slate-200 bg-white p-5 lg:col-span-6 space-y-4">
@@ -782,14 +910,21 @@ export function OwnerDeliveryPanel({
         <form
           onSubmit={async (e) => {
             e.preventDefault();
-            await apiRequest('/api/owner/delivery/areas', {
-              method: 'POST',
-              token,
-              body: { pincode: newPin, locality: newLocality },
-            });
-            setNewPin('');
-            setNewLocality('');
-            await Promise.all([loadDelivery(), onReloadStoreInfo()]);
+            setErrMsg('');
+            setSavedMsg('');
+            try {
+              await apiRequest('/api/owner/delivery/areas', {
+                method: 'POST',
+                token,
+                body: { pincode: newPin, locality: newLocality },
+              });
+              setNewPin('');
+              setNewLocality('');
+              setSavedMsg('Delivery area added!');
+              await Promise.all([loadDelivery(), onReloadStoreInfo()]);
+            } catch (err) {
+              setErrMsg(err instanceof Error ? err.message : 'Unable to add delivery area.');
+            }
           }}
           className="flex flex-wrap gap-2"
         >
@@ -807,7 +942,7 @@ export function OwnerDeliveryPanel({
             required
             value={newLocality}
             onChange={(e) => setNewLocality(e.target.value)}
-            placeholder="Locality (e.g. Sector 21, Kaithal)"
+            placeholder="Locality (e.g. Ashoka Garden Colony, Kaithal)"
             className="h-10 flex-1 rounded-lg border border-slate-300 px-3 text-sm"
           />
           <button type="submit" className="h-10 rounded-lg bg-blue-700 px-4 text-xs font-semibold text-white">
@@ -824,8 +959,13 @@ export function OwnerDeliveryPanel({
               <button
                 type="button"
                 onClick={async () => {
-                  await apiRequest(`/api/owner/delivery/areas/${a.id}`, { method: 'DELETE', token });
-                  await Promise.all([loadDelivery(), onReloadStoreInfo()]);
+                  setErrMsg('');
+                  try {
+                    await apiRequest(`/api/owner/delivery/areas/${a.id}`, { method: 'DELETE', token });
+                    await Promise.all([loadDelivery(), onReloadStoreInfo()]);
+                  } catch (err) {
+                    setErrMsg(err instanceof Error ? err.message : 'Unable to remove area.');
+                  }
                 }}
                 className="text-slate-400 hover:text-red-600"
               >
@@ -863,6 +1003,8 @@ export function OwnerOffersPanel({
   const [startDate, setStartDate] = useState('2026-01-01');
   const [endDate, setEndDate] = useState('2027-12-31');
   const [description, setDescription] = useState('');
+  const [offerMsg, setOfferMsg] = useState('');
+  const [offerErr, setOfferErr] = useState('');
 
   async function loadOffers() {
     const res = await apiRequest<{ offers: Offer[] }>('/api/owner/offers', { token });
@@ -870,33 +1012,40 @@ export function OwnerOffersPanel({
   }
 
   useEffect(() => {
-    loadOffers().catch(() => {});
+    loadOffers().catch(() => setOfferErr('Unable to load offers.'));
   }, []);
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
-    await apiRequest('/api/owner/offers', {
-      method: 'POST',
-      token,
-      body: {
-        title,
-        code: code || null,
-        offerType,
-        scope,
-        targetId: targetId ? Number(targetId) : null,
-        discountValue,
-        minPurchaseAmount,
-        maxDiscount,
-        usageLimit,
-        startDate,
-        endDate,
-        description,
-      },
-    });
-    setTitle('');
-    setCode('');
-    setDescription('');
-    await Promise.all([loadOffers(), onReloadStoreInfo()]);
+    setOfferMsg('');
+    setOfferErr('');
+    try {
+      await apiRequest('/api/owner/offers', {
+        method: 'POST',
+        token,
+        body: {
+          title,
+          code: code || null,
+          offerType,
+          scope,
+          targetId: scope === 'all' ? null : targetId ? Number(targetId) : null,
+          discountValue,
+          minPurchaseAmount,
+          maxDiscount,
+          usageLimit,
+          startDate,
+          endDate,
+          description,
+        },
+      });
+      setTitle('');
+      setCode('');
+      setDescription('');
+      setOfferMsg('Offer published live to storefront!');
+      await Promise.all([loadOffers(), onReloadStoreInfo()]);
+    } catch (err) {
+      setOfferErr(err instanceof Error ? err.message : 'Unable to create offer.');
+    }
   }
 
   return (
@@ -919,8 +1068,13 @@ export function OwnerOffersPanel({
               <button
                 type="button"
                 onClick={async () => {
-                  await apiRequest(`/api/owner/offers/${o.id}/toggle`, { method: 'PUT', token });
-                  await Promise.all([loadOffers(), onReloadStoreInfo()]);
+                  setOfferErr('');
+                  try {
+                    await apiRequest(`/api/owner/offers/${o.id}/toggle`, { method: 'PUT', token });
+                    await Promise.all([loadOffers(), onReloadStoreInfo()]);
+                  } catch (err) {
+                    setOfferErr(err instanceof Error ? err.message : 'Unable to toggle offer.');
+                  }
                 }}
                 className={`rounded-lg px-3 py-1.5 font-semibold ${
                   o.is_active === 1 ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-slate-100 text-slate-500'
@@ -931,8 +1085,13 @@ export function OwnerOffersPanel({
               <button
                 type="button"
                 onClick={async () => {
-                  await apiRequest(`/api/owner/offers/${o.id}`, { method: 'DELETE', token });
-                  await Promise.all([loadOffers(), onReloadStoreInfo()]);
+                  setOfferErr('');
+                  try {
+                    await apiRequest(`/api/owner/offers/${o.id}`, { method: 'DELETE', token });
+                    await Promise.all([loadOffers(), onReloadStoreInfo()]);
+                  } catch (err) {
+                    setOfferErr(err instanceof Error ? err.message : 'Unable to delete offer.');
+                  }
                 }}
                 className="text-slate-400 hover:text-red-600"
               >
@@ -979,7 +1138,17 @@ export function OwnerOffersPanel({
         <div className="grid grid-cols-2 gap-2">
           <select
             value={scope}
-            onChange={(e) => setScope(e.target.value as 'all' | 'category' | 'product')}
+            onChange={(e) => {
+              const nextScope = e.target.value as 'all' | 'category' | 'product';
+              setScope(nextScope);
+              if (nextScope === 'category') {
+                setTargetId(categories[0] ? String(categories[0].id) : '');
+              } else if (nextScope === 'product') {
+                setTargetId(products[0] ? String(products[0].id) : '');
+              } else {
+                setTargetId('');
+              }
+            }}
             className="h-10 rounded-lg border border-slate-300 px-2 text-xs"
           >
             <option value="all">Entire Store</option>
@@ -1082,6 +1251,8 @@ export function OwnerOffersPanel({
         <button type="submit" className="h-10 w-full rounded-lg bg-blue-700 text-xs font-semibold text-white">
           Publish Offer
         </button>
+        {offerMsg && <p className="text-xs font-semibold text-emerald-700">{offerMsg}</p>}
+        {offerErr && <p className="text-xs font-semibold text-red-600">{offerErr}</p>}
       </form>
     </div>
   );
@@ -1095,7 +1266,7 @@ export function OwnerScheduleAndSettingsPanel({
 }: {
   token: string;
   liveStatus: LiveStoreStatus;
-  mode: 'schedule' | 'website';
+  mode: 'schedule' | 'holidays' | 'website';
   onReloadStoreInfo: () => Promise<void>;
 }) {
   const s = liveStatus.settings;
@@ -1115,6 +1286,8 @@ export function OwnerScheduleAndSettingsPanel({
   const [gstin, setGstin] = useState(s.gstin);
   const [notice, setNotice] = useState(s.special_notice);
   const [savedMsg, setSavedMsg] = useState('');
+  const [errMsg, setErrMsg] = useState('');
+  const [saving, setSaving] = useState(false);
 
   const [holidays, setHolidays] = useState<
     Array<{ id: number; date: string; title: string; type: string; special_opening_time: string; special_closing_time: string; is_closed: number }>
@@ -1125,6 +1298,26 @@ export function OwnerScheduleAndSettingsPanel({
   const [hClosed, setHClosed] = useState(true);
   const [hOpen, setHOpen] = useState('09:00');
   const [hClose, setHClose] = useState('14:00');
+  const [hMsg, setHMsg] = useState('');
+
+  // Keep local form synchronized whenever store settings reload from backend
+  useEffect(() => {
+    const next = liveStatus.settings;
+    setIsOpen(next.is_open === 1);
+    setPaused(next.online_orders_paused === 1);
+    setOpenTime(next.opening_time);
+    setCloseTime(next.closing_time);
+    setWeeklyHoliday(next.weekly_holiday);
+    setSundayStatus(next.sunday_status);
+    setStoreName(next.store_name);
+    setTagline(next.tagline);
+    setPhone(next.phone);
+    setWa(next.whatsapp_number);
+    setUpiId(next.upi_id);
+    setAddress(next.address);
+    setGstin(next.gstin);
+    setNotice(next.special_notice);
+  }, [liveStatus.settings]);
 
   async function loadHolidays() {
     const res = await apiRequest<{ holidays: typeof holidays }>('/api/owner/holidays', { token });
@@ -1137,28 +1330,41 @@ export function OwnerScheduleAndSettingsPanel({
 
   async function saveStoreSettings(e: React.FormEvent) {
     e.preventDefault();
-    await apiRequest('/api/owner/store-status', {
-      method: 'PUT',
-      token,
-      body: {
-        isOpen,
-        onlineOrdersPaused: paused,
-        openingTime: openTime,
-        closingTime: closeTime,
-        weeklyHoliday,
-        sundayStatus,
-        storeName,
-        tagline,
-        phone,
-        whatsappNumber: wa,
-        upiId,
-        address,
-        gstin,
-        specialNotice: notice,
-      },
-    });
-    setSavedMsg('Store settings saved and reflected live on the website!');
-    await onReloadStoreInfo();
+    setSavedMsg('');
+    setErrMsg('');
+    setSaving(true);
+    try {
+      await apiRequest('/api/owner/store-status', {
+        method: 'PUT',
+        token,
+        body:
+          mode === 'website'
+            ? {
+                storeName,
+                tagline,
+                phone,
+                whatsappNumber: wa,
+                upiId,
+                address,
+                gstin,
+                specialNotice: notice,
+              }
+            : {
+                isOpen,
+                onlineOrdersPaused: paused,
+                openingTime: openTime,
+                closingTime: closeTime,
+                weeklyHoliday,
+                sundayStatus,
+              },
+      });
+      await onReloadStoreInfo();
+      setSavedMsg('Store settings saved and reflected live on the website!');
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : 'Unable to save store settings.');
+    } finally {
+      setSaving(false);
+    }
   }
 
   if (mode === 'website') {
@@ -1169,7 +1375,7 @@ export function OwnerScheduleAndSettingsPanel({
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label className="block text-xs font-semibold text-slate-700">Store Name</label>
-              <input type="text" value={storeName} onChange={(e) => setStoreName(e.target.value)} className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm" />
+              <input type="text" required value={storeName} onChange={(e) => setStoreName(e.target.value)} className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm" />
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700">Tagline</label>
@@ -1177,7 +1383,7 @@ export function OwnerScheduleAndSettingsPanel({
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700">Inquiry Phone</label>
-              <input type="text" value={phone} onChange={(e) => setPhone(e.target.value)} className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 font-mono text-sm" />
+              <input type="text" required value={phone} onChange={(e) => setPhone(e.target.value)} className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 font-mono text-sm" />
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700">WhatsApp Number</label>
@@ -1192,8 +1398,21 @@ export function OwnerScheduleAndSettingsPanel({
               <input type="text" value={gstin} onChange={(e) => setGstin(e.target.value)} className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 font-mono text-sm" />
             </div>
             <div className="sm:col-span-2">
-              <label className="block text-xs font-semibold text-slate-700">Full Address</label>
-              <input type="text" value={address} onChange={(e) => setAddress(e.target.value)} className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm" />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="block text-xs font-semibold text-slate-700">Full Address</label>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setAddress(
+                      'Ashoka Garden Colony, Gali No. 9, Jat School Gate No. 4 Samne Wali Gali, Luminous Center ke Samne, Pawan Karyana Store, Kaithal, Haryana 136027'
+                    )
+                  }
+                  className="text-[11px] font-semibold text-blue-700 hover:underline"
+                >
+                  Fill Ashoka Garden Colony Address
+                </button>
+              </div>
+              <input type="text" required value={address} onChange={(e) => setAddress(e.target.value)} className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm" />
             </div>
             <div className="sm:col-span-2">
               <label className="block text-xs font-semibold text-slate-700">Homepage Notice</label>
@@ -1201,22 +1420,32 @@ export function OwnerScheduleAndSettingsPanel({
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-3">
-            <button type="submit" className="h-10 rounded-lg bg-blue-700 px-5 text-xs font-semibold text-white">
-              Save Website Settings
+            <button
+              type="submit"
+              disabled={saving}
+              className="h-10 rounded-lg bg-blue-700 px-5 text-xs font-semibold text-white hover:bg-blue-800 disabled:bg-blue-400"
+            >
+              {saving ? 'Saving...' : 'Save Website Settings'}
             </button>
             <button
               type="button"
               onClick={async () => {
-                const res = await fetch('/api/owner/backup', {
-                  headers: { Authorization: `Bearer ${token}` },
-                });
-                const blob = await res.blob();
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement('a');
-                a.href = url;
-                a.download = 'pawan-karyana-backup.json';
-                a.click();
-                URL.revokeObjectURL(url);
+                setErrMsg('');
+                try {
+                  const res = await fetch('/api/owner/backup', {
+                    headers: { Authorization: `Bearer ${token}` },
+                  });
+                  if (!res.ok) throw new Error('Backup download failed.');
+                  const blob = await res.blob();
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = 'pawan-karyana-backup.json';
+                  a.click();
+                  URL.revokeObjectURL(url);
+                } catch (err) {
+                  setErrMsg(err instanceof Error ? err.message : 'Backup download failed.');
+                }
               }}
               className="inline-flex h-10 items-center gap-2 rounded-lg border border-slate-300 px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50"
             >
@@ -1226,17 +1455,22 @@ export function OwnerScheduleAndSettingsPanel({
             <button
               type="button"
               onClick={async () => {
-                const res = await fetch('/api/owner/export-project-zip', {
-                  headers: { Authorization: `Bearer ${token}` },
-                });
-                if (!res.ok) return;
-                const blob = await res.blob();
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement('a');
-                a.href = url;
-                a.download = 'pawan-karyana-store-render.zip';
-                a.click();
-                URL.revokeObjectURL(url);
+                setErrMsg('');
+                try {
+                  const res = await fetch('/api/owner/export-project-zip', {
+                    headers: { Authorization: `Bearer ${token}` },
+                  });
+                  if (!res.ok) throw new Error('ZIP export failed.');
+                  const blob = await res.blob();
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = 'pawan-karyana-store-render.zip';
+                  a.click();
+                  URL.revokeObjectURL(url);
+                } catch (err) {
+                  setErrMsg(err instanceof Error ? err.message : 'ZIP export failed.');
+                }
               }}
               className="inline-flex h-10 items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 text-xs font-semibold text-blue-800 hover:bg-blue-100"
             >
@@ -1245,76 +1479,86 @@ export function OwnerScheduleAndSettingsPanel({
             </button>
           </div>
           {savedMsg && <p className="text-xs font-semibold text-emerald-700">{savedMsg}</p>}
+          {errMsg && <p className="text-xs font-semibold text-red-600">{errMsg}</p>}
         </form>
       </div>
     );
   }
 
-  return (
-    <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-      <form onSubmit={saveStoreSettings} className="rounded-xl border border-slate-200 bg-white p-5 lg:col-span-6 space-y-4">
-        <h2 className="font-display text-xl font-bold text-slate-900">Store Timings & Owner Open/Close Control</h2>
+  const timingsBlock = (
+    <form onSubmit={saveStoreSettings} className="rounded-xl border border-slate-200 bg-white p-5 lg:col-span-6 space-y-4">
+      <h2 className="font-display text-xl font-bold text-slate-900">Store Timings &amp; Owner Open/Close Control</h2>
 
-        <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-4 space-y-3">
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-sm font-bold text-slate-900">Master Store Open / Close Switch</p>
-              <p className="text-xs text-slate-600">Strictly controlled by Owner only.</p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setIsOpen((v) => !v)}
-              className={`h-10 rounded-lg px-4 text-xs font-bold text-white ${
-                isOpen ? 'bg-emerald-600' : 'bg-red-600'
-              }`}
-            >
-              {isOpen ? 'STORE OPEN' : 'STORE CLOSED'}
-            </button>
+      <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <div>
+            <p className="text-sm font-bold text-slate-900">Master Store Open / Close Switch</p>
+            <p className="text-xs text-slate-600">Strictly controlled by Owner only.</p>
           </div>
-          <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
-            <input type="checkbox" checked={paused} onChange={(e) => setPaused(e.target.checked)} />
-            Temporarily Pause Online Orders (Keep store info visible)
-          </label>
+          <button
+            type="button"
+            onClick={() => setIsOpen((v) => !v)}
+            className={`h-10 rounded-lg px-4 text-xs font-bold text-white ${
+              isOpen ? 'bg-emerald-600' : 'bg-red-600'
+            }`}
+          >
+            {isOpen ? 'STORE OPEN' : 'STORE CLOSED'}
+          </button>
         </div>
+        <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
+          <input type="checkbox" checked={paused} onChange={(e) => setPaused(e.target.checked)} />
+          Temporarily Pause Online Orders (Keep store info visible)
+        </label>
+      </div>
 
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <label className="block text-xs font-semibold text-slate-700">Opening Time</label>
-            <input type="time" value={openTime} onChange={(e) => setOpenTime(e.target.value)} className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm" />
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-slate-700">Closing Time</label>
-            <input type="time" value={closeTime} onChange={(e) => setCloseTime(e.target.value)} className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm" />
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-slate-700">Sunday Status</label>
-            <select value={sundayStatus} onChange={(e) => setSundayStatus(e.target.value)} className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm">
-              <option value="Working">Sunday Working Day</option>
-              <option value="Holiday">Sunday Holiday</option>
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-slate-700">Weekly Holiday</label>
-            <select value={weeklyHoliday} onChange={(e) => setWeeklyHoliday(e.target.value)} className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm">
-              {['None', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'].map((d) => (
-                <option key={d} value={d}>
-                  {d}
-                </option>
-              ))}
-            </select>
-          </div>
+      <div className="grid grid-cols-2 gap-3">
+        <div>
+          <label className="block text-xs font-semibold text-slate-700">Opening Time</label>
+          <input type="time" value={openTime} onChange={(e) => setOpenTime(e.target.value)} className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm" />
         </div>
-        <button type="submit" className="h-10 rounded-lg bg-blue-700 px-5 text-xs font-semibold text-white">
-          Save Timings & Status
-        </button>
-        {savedMsg && <p className="text-xs font-semibold text-emerald-700">{savedMsg}</p>}
-      </form>
+        <div>
+          <label className="block text-xs font-semibold text-slate-700">Closing Time</label>
+          <input type="time" value={closeTime} onChange={(e) => setCloseTime(e.target.value)} className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm" />
+        </div>
+        <div>
+          <label className="block text-xs font-semibold text-slate-700">Sunday Status</label>
+          <select value={sundayStatus} onChange={(e) => setSundayStatus(e.target.value)} className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm">
+            <option value="Working">Sunday Working Day</option>
+            <option value="Holiday">Sunday Holiday</option>
+          </select>
+        </div>
+        <div>
+          <label className="block text-xs font-semibold text-slate-700">Weekly Holiday</label>
+          <select value={weeklyHoliday} onChange={(e) => setWeeklyHoliday(e.target.value)} className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm">
+            {['None', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'].map((d) => (
+              <option key={d} value={d}>
+                {d}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+      <button
+        type="submit"
+        disabled={saving}
+        className="h-10 rounded-lg bg-blue-700 px-5 text-xs font-semibold text-white hover:bg-blue-800 disabled:bg-blue-400"
+      >
+        {saving ? 'Saving...' : 'Save Timings & Status'}
+      </button>
+      {savedMsg && <p className="text-xs font-semibold text-emerald-700">{savedMsg}</p>}
+      {errMsg && <p className="text-xs font-semibold text-red-600">{errMsg}</p>}
+    </form>
+  );
 
-      <div className="rounded-xl border border-slate-200 bg-white p-5 lg:col-span-6 space-y-4">
-        <h2 className="font-display text-xl font-bold text-slate-900">Special & Festival Holidays</h2>
-        <form
-          onSubmit={async (e) => {
-            e.preventDefault();
+  const holidaysBlock = (
+    <div className="rounded-xl border border-slate-200 bg-white p-5 lg:col-span-6 space-y-4">
+      <h2 className="font-display text-xl font-bold text-slate-900">Special &amp; Festival Holidays</h2>
+      <form
+        onSubmit={async (e) => {
+          e.preventDefault();
+          setHMsg('');
+          setErrMsg('');
+          try {
             await apiRequest('/api/owner/holidays', {
               method: 'POST',
               token,
@@ -1329,38 +1573,46 @@ export function OwnerScheduleAndSettingsPanel({
             });
             setHDate('');
             setHTitle('');
+            setHMsg('Holiday added to store schedule!');
             await Promise.all([loadHolidays(), onReloadStoreInfo()]);
-          }}
-          className="space-y-3 rounded-xl bg-slate-50 p-4"
-        >
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-            <input type="date" required value={hDate} onChange={(e) => setHDate(e.target.value)} className="h-10 rounded border border-slate-300 bg-white px-2 text-xs" />
-            <input type="text" required value={hTitle} onChange={(e) => setHTitle(e.target.value)} placeholder="Holiday / Festival Name" className="h-10 rounded border border-slate-300 bg-white px-3 text-xs sm:col-span-2" />
-          </div>
-          <div className="flex flex-wrap items-center gap-3 text-xs">
-            <select value={hType} onChange={(e) => setHType(e.target.value as 'special' | 'festival')} className="h-9 rounded border border-slate-300 bg-white px-2">
-              <option value="festival">Festival Holiday</option>
-              <option value="special">Special Holiday</option>
-            </select>
-            <label className="flex items-center gap-1.5 font-medium">
-              <input type="checkbox" checked={hClosed} onChange={(e) => setHClosed(e.target.checked)} />
-              Full Day Closed
-            </label>
-            {!hClosed && (
-              <div className="flex items-center gap-1">
-                <input type="time" value={hOpen} onChange={(e) => setHOpen(e.target.value)} className="h-9 rounded border border-slate-300 bg-white px-2" />
-                <span>to</span>
-                <input type="time" value={hClose} onChange={(e) => setHClose(e.target.value)} className="h-9 rounded border border-slate-300 bg-white px-2" />
-              </div>
-            )}
-          </div>
-          <button type="submit" className="h-9 rounded-lg bg-blue-700 px-4 text-xs font-semibold text-white">
-            Add Holiday
-          </button>
-        </form>
+          } catch (err) {
+            setErrMsg(err instanceof Error ? err.message : 'Unable to save holiday.');
+          }
+        }}
+        className="space-y-3 rounded-xl bg-slate-50 p-4"
+      >
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <input type="date" required value={hDate} onChange={(e) => setHDate(e.target.value)} className="h-10 rounded border border-slate-300 bg-white px-2 text-xs" />
+          <input type="text" required value={hTitle} onChange={(e) => setHTitle(e.target.value)} placeholder="Holiday / Festival Name" className="h-10 rounded border border-slate-300 bg-white px-3 text-xs sm:col-span-2" />
+        </div>
+        <div className="flex flex-wrap items-center gap-3 text-xs">
+          <select value={hType} onChange={(e) => setHType(e.target.value as 'special' | 'festival')} className="h-9 rounded border border-slate-300 bg-white px-2">
+            <option value="festival">Festival Holiday</option>
+            <option value="special">Special Holiday</option>
+          </select>
+          <label className="flex items-center gap-1.5 font-medium">
+            <input type="checkbox" checked={hClosed} onChange={(e) => setHClosed(e.target.checked)} />
+            Full Day Closed
+          </label>
+          {!hClosed && (
+            <div className="flex items-center gap-1">
+              <input type="time" value={hOpen} onChange={(e) => setHOpen(e.target.value)} className="h-9 rounded border border-slate-300 bg-white px-2" />
+              <span>to</span>
+              <input type="time" value={hClose} onChange={(e) => setHClose(e.target.value)} className="h-9 rounded border border-slate-300 bg-white px-2" />
+            </div>
+          )}
+        </div>
+        <button type="submit" className="h-9 rounded-lg bg-blue-700 px-4 text-xs font-semibold text-white">
+          Add Holiday
+        </button>
+        {hMsg && <p className="text-xs font-semibold text-emerald-700">{hMsg}</p>}
+      </form>
 
-        <div className="space-y-2">
-          {holidays.map((h) => (
+      <div className="space-y-2">
+        {holidays.length === 0 ? (
+          <p className="text-xs text-slate-500">No upcoming holidays scheduled.</p>
+        ) : (
+          holidays.map((h) => (
             <div key={h.id} className="flex items-center justify-between rounded-lg border border-slate-200 px-3 py-2 text-xs">
               <div>
                 <p className="font-bold text-slate-900">
@@ -1381,9 +1633,25 @@ export function OwnerScheduleAndSettingsPanel({
                 <Trash2 className="h-4 w-4" />
               </button>
             </div>
-          ))}
-        </div>
+          ))
+        )}
       </div>
+    </div>
+  );
+
+  return (
+    <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+      {mode === 'holidays' ? (
+        <>
+          {holidaysBlock}
+          {timingsBlock}
+        </>
+      ) : (
+        <>
+          {timingsBlock}
+          {holidaysBlock}
+        </>
+      )}
     </div>
   );
 }
@@ -1401,24 +1669,57 @@ export function OwnerEngagementAndReportsPanel({
   const [reviews, setReviews] = useState<
     Array<{ id: number; product_name: string; customer_name: string; rating: number; comment: string; created_at: string }>
   >([]);
+  const [orderFeedbacks, setOrderFeedbacks] = useState<
+    Array<{
+      id: number;
+      order_number: string;
+      customer_name: string;
+      customer_phone: string;
+      overall_rating: number;
+      delivery_rating: number;
+      review_comment: string;
+      has_complaint: number;
+      complaint_type: string;
+      complaint_message: string;
+      created_at: string;
+    }>
+  >([]);
   const [complaints, setComplaints] = useState<
-    Array<{ id: number; customer_name: string; customer_phone: string; type: string; message: string; status: string; owner_response: string }>
+    Array<{
+      id: number;
+      order_number?: string | null;
+      customer_name: string;
+      customer_phone: string;
+      type: string;
+      message: string;
+      status: string;
+      owner_response: string;
+      created_at?: string;
+    }>
   >([]);
   const [replyMap, setReplyMap] = useState<Record<number, string>>({});
+  const [statusMap, setStatusMap] = useState<Record<number, string>>({});
+  const [actionMsg, setActionMsg] = useState('');
   const [reports, setReports] = useState<{
     dailySales: Array<{ day: string; orders: number; revenue: number }>;
     topProducts: Array<{ product_name: string; weight_label: string; units_sold: number; revenue: number }>;
     paymentBreakdown: Array<{ payment_method: string; count: number; amount: number }>;
     auditLogs: Array<{ id: number; actor_name: string; action: string; entity_type: string; details: string; created_at: string }>;
   } | null>(null);
+  const [loadErr, setLoadErr] = useState('');
 
   async function loadData() {
+    setLoadErr('');
     if (section === 'customers') {
       const r = await apiRequest<{ customers: typeof customers }>('/api/owner/customers', { token });
       setCustomers(r.customers || []);
     } else if (section === 'reviews') {
-      const r = await apiRequest<{ reviews: typeof reviews }>('/api/owner/reviews', { token });
+      const r = await apiRequest<{ reviews: typeof reviews; orderFeedbacks?: typeof orderFeedbacks }>(
+        '/api/owner/reviews',
+        { token }
+      );
       setReviews(r.reviews || []);
+      setOrderFeedbacks(r.orderFeedbacks || []);
     } else if (section === 'complaints') {
       const r = await apiRequest<{ complaints: typeof complaints }>('/api/owner/complaints', { token });
       setComplaints(r.complaints || []);
@@ -1429,61 +1730,115 @@ export function OwnerEngagementAndReportsPanel({
   }
 
   useEffect(() => {
-    loadData().catch(() => {});
+    setActionMsg('');
+    loadData().catch((err) => setLoadErr(err instanceof Error ? err.message : 'Unable to load data.'));
   }, [section]);
+
+  if (loadErr) {
+    return <p className="rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-700">{loadErr}</p>;
+  }
 
   if (section === 'customers') {
     return (
-      <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-        <table className="w-full text-left text-xs tabular-nums">
-          <thead className="border-b border-slate-200 bg-slate-50 text-slate-600 uppercase">
-            <tr>
-              <th className="px-4 py-3">Customer</th>
-              <th className="px-4 py-3">Phone</th>
-              <th className="px-4 py-3">Orders</th>
-              <th className="px-4 py-3">Total Spent</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {customers.map((c) => (
-              <tr key={c.id}>
-                <td className="px-4 py-3 font-semibold text-slate-900">{c.name}</td>
-                <td className="px-4 py-3 font-mono text-slate-600">{c.phone}</td>
-                <td className="px-4 py-3">{c.order_count}</td>
-                <td className="px-4 py-3 font-mono font-bold text-blue-700">₹{c.total_spent.toFixed(2)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+      <div className="space-y-3">
+        <h2 className="font-display text-xl font-bold text-slate-900">Registered Customers ({customers.length})</h2>
+        {customers.length === 0 ? (
+          <p className="rounded-xl border border-slate-200 bg-white p-6 text-sm text-slate-500">
+            No registered customers yet.
+          </p>
+        ) : (
+          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+            <table className="w-full text-left text-xs tabular-nums">
+              <thead className="border-b border-slate-200 bg-slate-50 text-slate-600 uppercase">
+                <tr>
+                  <th className="px-4 py-3">Customer</th>
+                  <th className="px-4 py-3">Phone</th>
+                  <th className="px-4 py-3">Orders</th>
+                  <th className="px-4 py-3">Total Spent</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {customers.map((c) => (
+                  <tr key={c.id}>
+                    <td className="px-4 py-3 font-semibold text-slate-900">{c.name}</td>
+                    <td className="px-4 py-3 font-mono text-slate-600">{c.phone}</td>
+                    <td className="px-4 py-3">{c.order_count}</td>
+                    <td className="px-4 py-3 font-mono font-bold text-blue-700">₹{c.total_spent.toFixed(2)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
     );
   }
 
   if (section === 'reviews') {
     return (
-      <div className="space-y-3">
-        <h2 className="font-display text-xl font-bold text-slate-900">Customer Product Reviews</h2>
-        {reviews.map((r) => (
-          <div key={r.id} className="flex items-start justify-between rounded-xl border border-slate-200 bg-white p-4 text-sm">
-            <div>
-              <p className="font-bold text-slate-900">
-                {r.product_name} · {r.rating}/5 ★
-              </p>
-              <p className="mt-1 text-slate-700">{r.comment}</p>
-              <p className="mt-1 text-xs text-slate-500">By {r.customer_name}</p>
-            </div>
-            <button
-              type="button"
-              onClick={async () => {
-                await apiRequest(`/api/owner/reviews/${r.id}`, { method: 'DELETE', token });
-                await loadData();
-              }}
-              className="text-slate-400 hover:text-red-600"
-            >
-              <Trash2 className="h-4 w-4" />
-            </button>
-          </div>
-        ))}
+      <div className="space-y-6">
+        <div className="space-y-3">
+          <h2 className="font-display text-xl font-bold text-slate-900">
+            Delivered Order Ratings ({orderFeedbacks.length})
+          </h2>
+          {orderFeedbacks.length === 0 ? (
+            <p className="rounded-xl border border-slate-200 bg-white p-5 text-sm text-slate-500">
+              No delivered order ratings submitted yet.
+            </p>
+          ) : (
+            orderFeedbacks.map((f) => (
+              <div key={f.id} className="rounded-xl border border-slate-200 bg-white p-4 text-sm space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-bold text-slate-900 flex items-center gap-1.5">
+                    <Star className="h-4 w-4 fill-amber-400 text-amber-500" />
+                    <span className="font-mono">{f.order_number}</span> · Overall {f.overall_rating}/5 · Delivery{' '}
+                    {f.delivery_rating}/5
+                  </p>
+                  <span className="text-xs text-slate-500">
+                    {f.customer_name} (+91 {f.customer_phone})
+                  </span>
+                </div>
+                <p className="text-slate-700">{f.review_comment}</p>
+                {f.has_complaint === 1 && (
+                  <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-950">
+                    <strong>Complaint ({f.complaint_type}):</strong> {f.complaint_message}
+                  </p>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+
+        <div className="space-y-3">
+          <h2 className="font-display text-xl font-bold text-slate-900">Product Reviews ({reviews.length})</h2>
+          {reviews.length === 0 ? (
+            <p className="rounded-xl border border-slate-200 bg-white p-5 text-sm text-slate-500">
+              No product reviews yet.
+            </p>
+          ) : (
+            reviews.map((r) => (
+              <div key={r.id} className="flex items-start justify-between rounded-xl border border-slate-200 bg-white p-4 text-sm">
+                <div>
+                  <p className="font-bold text-slate-900">
+                    {r.product_name} · {r.rating}/5 ★
+                  </p>
+                  <p className="mt-1 text-slate-700">{r.comment}</p>
+                  <p className="mt-1 text-xs text-slate-500">By {r.customer_name}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await apiRequest(`/api/owner/reviews/${r.id}`, { method: 'DELETE', token });
+                    await loadData();
+                  }}
+                  className="text-slate-400 hover:text-red-600"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </div>
+            ))
+          )}
+        </div>
       </div>
     );
   }
@@ -1491,44 +1846,75 @@ export function OwnerEngagementAndReportsPanel({
   if (section === 'complaints') {
     return (
       <div className="space-y-3">
-        <h2 className="font-display text-xl font-bold text-slate-900">Customer Complaints & Price Reports</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-display text-xl font-bold text-slate-900">
+            Customer Complaints &amp; Price Reports ({complaints.length})
+          </h2>
+          {actionMsg && <span className="text-xs font-semibold text-emerald-700">{actionMsg}</span>}
+        </div>
         {complaints.length === 0 ? (
-          <p className="text-sm text-slate-500">No complaints reported.</p>
+          <p className="rounded-xl border border-slate-200 bg-white p-6 text-sm text-slate-500">
+            No complaints reported.
+          </p>
         ) : (
-          complaints.map((c) => (
-            <div key={c.id} className="rounded-xl border border-slate-200 bg-white p-4 space-y-3 text-sm">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-bold text-slate-900">
-                  {c.type} · {c.customer_name} ({c.customer_phone})
-                </span>
-                <span className="font-semibold text-blue-700">{c.status}</span>
+          complaints.map((c) => {
+            const currentStatus = statusMap[c.id] ?? c.status;
+            return (
+              <div key={c.id} className="rounded-xl border border-slate-200 bg-white p-4 space-y-3 text-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-slate-900">
+                    {c.type} · {c.customer_name} ({c.customer_phone})
+                    {c.order_number ? ` · Order ${c.order_number}` : ''}
+                  </span>
+                  <span
+                    className={`rounded px-2 py-0.5 font-semibold ${
+                      c.status === 'Resolved'
+                        ? 'bg-emerald-50 text-emerald-700'
+                        : c.status === 'In Review'
+                          ? 'bg-amber-50 text-amber-800'
+                          : 'bg-red-50 text-red-700'
+                    }`}
+                  >
+                    {c.status}
+                  </span>
+                </div>
+                <p className="text-slate-700">{c.message}</p>
+                <div className="flex flex-wrap gap-2">
+                  <select
+                    value={currentStatus}
+                    onChange={(e) => setStatusMap({ ...statusMap, [c.id]: e.target.value })}
+                    className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold"
+                  >
+                    <option value="Open">Open</option>
+                    <option value="In Review">In Review</option>
+                    <option value="Resolved">Resolved</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={replyMap[c.id] ?? c.owner_response}
+                    onChange={(e) => setReplyMap({ ...replyMap, [c.id]: e.target.value })}
+                    placeholder="Write owner response..."
+                    className="h-9 flex-1 min-w-[200px] rounded-lg border border-slate-300 px-3 text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await apiRequest(`/api/owner/complaints/${c.id}`, {
+                        method: 'PUT',
+                        token,
+                        body: { status: currentStatus, ownerResponse: replyMap[c.id] ?? c.owner_response },
+                      });
+                      setActionMsg(`Complaint #${c.id} updated (${currentStatus}).`);
+                      await loadData();
+                    }}
+                    className="h-9 rounded-lg bg-blue-700 px-4 text-xs font-semibold text-white hover:bg-blue-800"
+                  >
+                    Save Response
+                  </button>
+                </div>
               </div>
-              <p className="text-slate-700">{c.message}</p>
-              <div className="flex flex-wrap gap-2">
-                <input
-                  type="text"
-                  value={replyMap[c.id] ?? c.owner_response}
-                  onChange={(e) => setReplyMap({ ...replyMap, [c.id]: e.target.value })}
-                  placeholder="Write owner response..."
-                  className="h-9 flex-1 rounded-lg border border-slate-300 px-3 text-xs"
-                />
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await apiRequest(`/api/owner/complaints/${c.id}`, {
-                      method: 'PUT',
-                      token,
-                      body: { status: 'Resolved', ownerResponse: replyMap[c.id] ?? c.owner_response },
-                    });
-                    await loadData();
-                  }}
-                  className="h-9 rounded-lg bg-blue-700 px-4 text-xs font-semibold text-white"
-                >
-                  Mark Resolved
-                </button>
-              </div>
-            </div>
-          ))
+            );
+          })
         )}
       </div>
     );
@@ -1540,34 +1926,61 @@ export function OwnerEngagementAndReportsPanel({
         <div className="rounded-xl border border-slate-200 bg-white p-5">
           <h3 className="font-display text-base font-bold text-slate-900">Daily Sales Revenue</h3>
           <div className="mt-3 space-y-2 text-xs tabular-nums">
-            {(reports?.dailySales || []).map((d) => (
-              <div key={d.day} className="flex justify-between border-b border-slate-100 py-1.5">
-                <span className="font-mono text-slate-700">{d.day}</span>
-                <span>{d.orders} orders</span>
-                <span className="font-mono font-bold text-blue-700">₹{d.revenue.toFixed(2)}</span>
-              </div>
-            ))}
+            {(reports?.dailySales || []).length === 0 ? (
+              <p className="text-slate-500">No sales recorded yet.</p>
+            ) : (
+              (reports?.dailySales || []).map((d) => (
+                <div key={d.day} className="flex justify-between border-b border-slate-100 py-1.5">
+                  <span className="font-mono text-slate-700">{d.day}</span>
+                  <span>{d.orders} orders</span>
+                  <span className="font-mono font-bold text-blue-700">₹{d.revenue.toFixed(2)}</span>
+                </div>
+              ))
+            )}
           </div>
         </div>
 
         <div className="rounded-xl border border-slate-200 bg-white p-5">
           <h3 className="font-display text-base font-bold text-slate-900">Top-Selling Products</h3>
           <div className="mt-3 space-y-2 text-xs tabular-nums">
-            {(reports?.topProducts || []).map((tp, idx) => (
-              <div key={idx} className="flex justify-between border-b border-slate-100 py-1.5">
-                <span className="truncate font-medium text-slate-900">
-                  {tp.product_name} ({tp.weight_label})
-                </span>
-                <span>{tp.units_sold} sold</span>
-                <span className="font-mono font-bold text-slate-900">₹{tp.revenue.toFixed(2)}</span>
-              </div>
-            ))}
+            {(reports?.topProducts || []).length === 0 ? (
+              <p className="text-slate-500">No product sales recorded yet.</p>
+            ) : (
+              (reports?.topProducts || []).map((tp, idx) => (
+                <div key={idx} className="flex justify-between border-b border-slate-100 py-1.5">
+                  <span className="truncate font-medium text-slate-900">
+                    {tp.product_name} ({tp.weight_label})
+                  </span>
+                  <span>{tp.units_sold} sold</span>
+                  <span className="font-mono font-bold text-slate-900">₹{tp.revenue.toFixed(2)}</span>
+                </div>
+              ))
+            )}
           </div>
         </div>
       </div>
 
       <div className="rounded-xl border border-slate-200 bg-white p-5">
-        <h3 className="font-display text-base font-bold text-slate-900">Owner Security & Action Audit Log</h3>
+        <h3 className="font-display text-base font-bold text-slate-900">Payment Mode Breakdown</h3>
+        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs tabular-nums">
+          {(reports?.paymentBreakdown || []).length === 0 ? (
+            <p className="text-slate-500">No payment records yet.</p>
+          ) : (
+            (reports?.paymentBreakdown || []).map((pm) => (
+              <div key={pm.payment_method} className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <p className="font-semibold text-slate-700">
+                  {pm.payment_method === 'UPI_DIRECT' ? 'FamPay / FamX UPI' : pm.payment_method}
+                </p>
+                <p className="mt-1 font-mono text-base font-bold text-blue-700">₹{Number(pm.amount || 0).toFixed(2)}</p>
+                <p className="text-slate-500">{pm.count} order(s)</p>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+
+      <div className="rounded-xl border border-slate-200 bg-white p-5">
+        <h3 className="font-display text-base font-bold text-slate-900">Owner Security &amp; Action Audit Log</h3>
         <div className="mt-3 max-h-64 space-y-1.5 overflow-y-auto text-xs">
           {(reports?.auditLogs || []).map((log) => (
             <div key={log.id} className="flex flex-wrap justify-between gap-2 border-b border-slate-100 py-1.5">

@@ -20,7 +20,12 @@ function buildInvoiceDoc(order: Order, store?: Partial<StoreSettings>): jsPDF {
   doc.setFontSize(10);
   doc.setTextColor(71, 85, 105);
   y += 16;
-  doc.text(store?.address || 'Main Bazaar, Near Sabzi Mandi, Kaithal, Haryana 136027', 40, y);
+  doc.text(
+    store?.address ||
+      'Ashoka Garden Colony, Gali No. 9, Jat School Gate No. 4 Samne Wali Gali, Luminous Center ke Samne, Pawan Karyana Store, Kaithal, Haryana 136027',
+    40,
+    y
+  );
   y += 14;
   doc.text(
     `Phone / WhatsApp: ${store?.phone || '9817041116'}  |  UPI: ${store?.upi_id || '9817041116@fam'}  |  GSTIN: ${store?.gstin || '06AABCP1234K1Z5'}`,

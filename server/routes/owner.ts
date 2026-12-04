@@ -135,6 +135,14 @@ ownerRouter.put('/owner/store-status', (req: AuthedRequest, res) => {
   const nextPaused =
     typeof onlineOrdersPaused === 'boolean' ? (onlineOrdersPaused ? 1 : 0) : Number(current.online_orders_paused);
 
+  const nextStoreName = String(storeName ?? current.store_name).trim();
+  const nextAddress = String(address ?? current.address).trim();
+  const nextPhone = String(phone ?? current.phone).trim();
+  if (!nextStoreName || !nextAddress || !nextPhone) {
+    res.status(400).json({ error: 'Store name, phone number, and address cannot be empty.' });
+    return;
+  }
+
   db.prepare(
     `UPDATE store_settings SET
        store_name = ?, tagline = ?, phone = ?, whatsapp_number = ?, upi_id = ?, address = ?, gstin = ?,
@@ -142,20 +150,20 @@ ownerRouter.put('/owner/store-status', (req: AuthedRequest, res) => {
        weekly_holiday = ?, sunday_status = ?, special_notice = ?, updated_at = datetime('now')
      WHERE id = 1`
   ).run(
-    storeName ?? current.store_name,
-    tagline ?? current.tagline,
-    phone ?? current.phone,
-    whatsappNumber ?? current.whatsapp_number,
-    upiId ?? current.upi_id,
-    address ?? current.address,
-    gstin ?? current.gstin,
+    nextStoreName,
+    String(tagline ?? current.tagline).trim(),
+    nextPhone,
+    String(whatsappNumber ?? current.whatsapp_number).trim(),
+    String(upiId ?? current.upi_id).trim(),
+    nextAddress,
+    String(gstin ?? current.gstin).trim(),
     nextOpen,
     nextPaused,
     openingTime ?? current.opening_time,
     closingTime ?? current.closing_time,
     weeklyHoliday ?? current.weekly_holiday,
     sundayStatus ?? current.sunday_status,
-    specialNotice ?? current.special_notice
+    String(specialNotice ?? current.special_notice).trim()
   );
 
   logAudit(
@@ -213,6 +221,7 @@ ownerRouter.get('/owner/categories', (_req, res) => {
       `SELECT c.*, COUNT(p.id) as product_count
        FROM categories c
        LEFT JOIN products p ON p.category_id = c.id AND p.is_active = 1
+       WHERE c.is_active = 1
        GROUP BY c.id ORDER BY c.sort_order ASC, c.id ASC`
     )
     .all();
@@ -766,7 +775,14 @@ ownerRouter.get('/owner/bill-scanner/invoices', (_req, res) => {
 ownerRouter.get('/owner/orders', (_req, res) => {
   const orders = db.prepare('SELECT * FROM orders ORDER BY id DESC LIMIT 200').all() as Array<Record<string, unknown>>;
   const itemsStmt = db.prepare('SELECT * FROM order_items WHERE order_id = ?');
-  res.json({ orders: orders.map((o) => ({ ...o, items: itemsStmt.all(Number(o.id)) })) });
+  const feedbackStmt = db.prepare('SELECT * FROM order_feedback WHERE order_id = ? LIMIT 1');
+  res.json({
+    orders: orders.map((o) => ({
+      ...o,
+      items: itemsStmt.all(Number(o.id)),
+      feedback: feedbackStmt.get(Number(o.id)) || null,
+    })),
+  });
 });
 
 ownerRouter.put('/owner/orders/:id/status', async (req: AuthedRequest, res) => {
@@ -1037,6 +1053,13 @@ ownerRouter.post('/owner/offers', (req: AuthedRequest, res) => {
   }
 
   const cleanCode = code ? String(code).trim().toUpperCase() : null;
+  if (cleanCode) {
+    const dup = db.prepare('SELECT id FROM offers WHERE UPPER(code) = ?').get(cleanCode);
+    if (dup) {
+      res.status(400).json({ error: `Coupon code "${cleanCode}" already exists. Choose a different code.` });
+      return;
+    }
+  }
   const ins = db
     .prepare(
       `INSERT INTO offers (
@@ -1151,7 +1174,15 @@ ownerRouter.get('/owner/reviews', (_req, res) => {
        ORDER BY r.id DESC LIMIT 100`
     )
     .all();
-  res.json({ reviews });
+  const orderFeedbacks = db
+    .prepare(
+      `SELECT f.*, o.order_number, o.total_amount
+       FROM order_feedback f
+       JOIN orders o ON o.id = f.order_id
+       ORDER BY f.id DESC LIMIT 100`
+    )
+    .all();
+  res.json({ reviews, orderFeedbacks });
 });
 
 ownerRouter.delete('/owner/reviews/:id', (req, res) => {
@@ -1160,7 +1191,14 @@ ownerRouter.delete('/owner/reviews/:id', (req, res) => {
 });
 
 ownerRouter.get('/owner/complaints', (_req, res) => {
-  const complaints = db.prepare('SELECT * FROM complaints ORDER BY id DESC LIMIT 100').all();
+  const complaints = db
+    .prepare(
+      `SELECT c.*, o.order_number
+       FROM complaints c
+       LEFT JOIN orders o ON o.id = c.order_id
+       ORDER BY c.id DESC LIMIT 100`
+    )
+    .all();
   res.json({ complaints });
 });
 
@@ -1303,6 +1341,7 @@ ownerRouter.get('/owner/export-project-zip', async (req: AuthedRequest, res) => 
 
     addDirToZip('src');
     addDirToZip('server');
+    addDirToZip('public');
 
     const zipBuffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
     logAudit('owner', req.user!.name, 'EXPORT_PROJECT_ZIP', 'project', 'zip', 'Downloaded Render-ready project ZIP');

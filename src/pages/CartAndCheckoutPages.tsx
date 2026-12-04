@@ -4,8 +4,7 @@ import {
   Copy,
   Download,
   ExternalLink,
-  LocateFixed,
-  MapPin,
+  Maximize2,
   Minus,
   PhoneCall,
   Plus,
@@ -14,10 +13,12 @@ import {
   Smartphone,
   Trash2,
   Truck,
+  X,
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { useEffect, useState } from 'react';
-import { LiveLocationPreview, requestCurrentGpsLocation } from '../components/LiveLocationMap.tsx';
+import { DeliveredFeedbackCard } from '../components/DeliveredFeedbackCard.tsx';
+import { GpsLocationPicker, LiveLocationPreview } from '../components/LiveLocationMap.tsx';
 import { ProductVisual } from '../components/ProductVisual.tsx';
 import { apiRequest } from '../lib/api.ts';
 import { downloadOrderInvoicePdf, printOrderInvoicePdf } from '../lib/invoicePdf.ts';
@@ -382,6 +383,8 @@ interface CheckoutPageProps {
   onNavigate: (page: AppPage, extra?: { trackNumber?: string }) => void;
 }
 
+const OFFICIAL_FAMX_SCANNER_SRC = '/assets/aistudio/WhatsApp_Image_2026-12-04_at_1.55.06_PM_39443929.jpeg';
+
 export function CheckoutPage({
   cartItems,
   quote,
@@ -397,18 +400,16 @@ export function CheckoutPage({
   const [name, setName] = useState(user?.name || '');
   const [phone, setPhone] = useState(user?.phone || '');
   const [street, setStreet] = useState('');
-  const [locality, setLocality] = useState('Model Town, Kaithal');
+  const [locality, setLocality] = useState('Ashoka Garden Colony, Kaithal');
   const [deliveryInstructions, setDeliveryInstructions] = useState('');
   const [customerLat, setCustomerLat] = useState<number | null>(null);
   const [customerLng, setCustomerLng] = useState<number | null>(null);
   const [customerLocationNote, setCustomerLocationNote] = useState('');
-  const [gpsLoading, setGpsLoading] = useState(false);
-  const [gpsError, setGpsError] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<'UPI_DIRECT' | 'COD'>('UPI_DIRECT');
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  // Saved addresses for logged-in user
+  // Saved addresses & compulsory delivered order check for logged-in user
   const [savedAddresses, setSavedAddresses] = useState<
     Array<{
       id: number;
@@ -420,11 +421,14 @@ export function CheckoutPage({
       pincode: string;
     }>
   >([]);
+  const [pendingFeedbackOrder, setPendingFeedbackOrder] = useState<Order | null>(null);
 
   // FamPay UPI modal state
   const [pendingOrder, setPendingOrder] = useState<Order | null>(null);
   const [upiRefInput, setUpiRefInput] = useState('');
   const [upiQrDataUrl, setUpiQrDataUrl] = useState('');
+  const [qrTab, setQrTab] = useState<'famx' | 'dynamic'>('famx');
+  const [showFullScanner, setShowFullScanner] = useState(false);
   const [confirmedOrder, setConfirmedOrder] = useState<Order | null>(null);
   const [copiedUpi, setCopiedUpi] = useState(false);
 
@@ -444,6 +448,17 @@ export function CheckoutPage({
           }
         })
         .catch(() => {});
+
+      apiRequest<{ orders: Order[] }>('/api/customer/orders', { token })
+        .then((d) => {
+          const unratedDelivered = (d.orders || []).find(
+            (o) => o.order_status === 'Delivered' && !o.feedback
+          );
+          setPendingFeedbackOrder(unratedDelivered || null);
+        })
+        .catch(() => {});
+    } else {
+      setPendingFeedbackOrder(null);
     }
   }, [token]);
 
@@ -566,25 +581,14 @@ export function CheckoutPage({
     );
   }
 
-  async function handleShareCustomerGps() {
-    setGpsError('');
-    setGpsLoading(true);
-    try {
-      const point = await requestCurrentGpsLocation();
-      setCustomerLat(point.lat);
-      setCustomerLng(point.lng);
-      if (point.address) {
-        setCustomerLocationNote(point.address);
-      }
-    } catch (err) {
-      setGpsError(err instanceof Error ? err.message : 'Could not detect GPS location.');
-    } finally {
-      setGpsLoading(false);
-    }
-  }
-
   async function handlePlaceOrder(e: React.FormEvent) {
     e.preventDefault();
+    if (pendingFeedbackOrder) {
+      setErrorMsg(
+        `Please complete the compulsory rating & complaint check for delivered order ${pendingFeedbackOrder.order_number} first.`
+      );
+      return;
+    }
     setErrorMsg('');
     setSubmitting(true);
     try {
@@ -666,12 +670,48 @@ export function CheckoutPage({
         </div>
       )}
 
+      {/* Compulsory Delivered-Order Rating & Complaint Gate */}
+      {pendingFeedbackOrder && (
+        <div className="mt-5">
+          <DeliveredFeedbackCard
+            order={pendingFeedbackOrder}
+            token={token}
+            user={user}
+            onSubmitted={() => setPendingFeedbackOrder(null)}
+          />
+        </div>
+      )}
+
+      {/* Full-Screen FamX Scanner Lightbox */}
+      {showFullScanner && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/75 p-4">
+          <div className="relative w-full max-w-sm rounded-2xl bg-white p-4 shadow-2xl">
+            <div className="flex items-center justify-between pb-2">
+              <p className="text-sm font-bold text-slate-900">Pawan Karyana Store · FamX QR ({upiId})</p>
+              <button
+                type="button"
+                onClick={() => setShowFullScanner(false)}
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <img
+              src={OFFICIAL_FAMX_SCANNER_SRC}
+              alt={`Pawan Karyana Store FamX Scanner ${upiId}`}
+              referrerPolicy="no-referrer"
+              className="w-full rounded-xl border border-slate-200 object-contain max-h-[75vh]"
+            />
+          </div>
+        </div>
+      )}
+
       {/* FamPay UPI (9817041116@fam) Confirmation Modal */}
       {pendingOrder && paymentMethod === 'UPI_DIRECT' && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-900/55 p-4">
+          <div className="my-4 w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
             <h2 className="font-display text-lg font-bold text-slate-900">
-              Pay via FamPay UPI ({upiId})
+              Scan &amp; Pay via FamPay / UPI ({upiId})
             </h2>
             <p className="mt-1 text-xs text-slate-600">
               Order <span className="font-mono font-semibold">{pendingOrder.order_number}</span> · Amount:{' '}
@@ -679,16 +719,59 @@ export function CheckoutPage({
             </p>
 
             <div className="mt-4 rounded-xl border border-blue-200 bg-blue-50/70 p-4 text-center">
-              <p className="text-xs font-semibold text-slate-700">Scan QR or Pay Official Store FamPay ID</p>
-              {upiQrDataUrl && (
-                <div className="mt-2.5 flex justify-center">
-                  <img
-                    src={upiQrDataUrl}
-                    alt={`FamPay UPI QR code for ${upiId}`}
-                    className="h-44 w-44 rounded-xl border border-slate-200 bg-white p-2"
-                  />
+              <div className="mb-3 inline-flex rounded-lg border border-blue-200 bg-white p-1 text-xs font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setQrTab('famx')}
+                  className={`rounded-md px-3 py-1 ${
+                    qrTab === 'famx' ? 'bg-blue-700 text-white' : 'text-slate-600'
+                  }`}
+                >
+                  Official FamX Scanner
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQrTab('dynamic')}
+                  className={`rounded-md px-3 py-1 ${
+                    qrTab === 'dynamic' ? 'bg-blue-700 text-white' : 'text-slate-600'
+                  }`}
+                >
+                  Exact Bill Auto-QR
+                </button>
+              </div>
+
+              {qrTab === 'famx' ? (
+                <div className="flex flex-col items-center">
+                  <div className="w-56 overflow-hidden rounded-xl border-2 border-slate-900 bg-slate-950 shadow-md">
+                    <img
+                      src={OFFICIAL_FAMX_SCANNER_SRC}
+                      alt={`FamX UPI Scanner ${upiId}`}
+                      referrerPolicy="no-referrer"
+                      className="h-64 w-full object-cover object-bottom"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowFullScanner(true)}
+                    className="mt-2 inline-flex items-center gap-1 text-[11px] font-semibold text-blue-700 hover:underline"
+                  >
+                    <Maximize2 className="h-3 w-3" />
+                    <span>View Full FamX QR Screen</span>
+                  </button>
                 </div>
+              ) : (
+                upiQrDataUrl && (
+                  <div className="flex justify-center">
+                    <img
+                      src={upiQrDataUrl}
+                      alt={`FamPay UPI QR code for ${upiId}`}
+                      referrerPolicy="no-referrer"
+                      className="h-48 w-48 rounded-xl border border-slate-200 bg-white p-2"
+                    />
+                  </div>
+                )
               )}
+
               <div className="mt-2.5 flex items-center justify-center gap-2">
                 <span className="font-mono text-base font-bold text-blue-800">{upiId}</span>
                 <button
@@ -712,8 +795,8 @@ export function CheckoutPage({
                 <span>Open FamPay / GPay / PhonePe / Paytm</span>
                 <ExternalLink className="h-3.5 w-3.5" />
               </a>
-              <p className="mt-2 text-[11px] text-slate-500">
-                0% fee · Pay directly via FamPay or any UPI app into {upiId}
+              <p className="mt-2 text-[11px] text-slate-600">
+                0% fee · Pay ₹{pendingOrder.total_amount.toFixed(2)} via FamX / any UPI app and enter UTR below
               </p>
             </div>
 
@@ -865,70 +948,17 @@ export function CheckoutPage({
             </div>
 
             {/* Two-Way Live Location Sharing Box */}
-            <div className="mt-5 rounded-xl border border-blue-200 bg-blue-50/50 p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <p className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
-                    <MapPin className="h-4 w-4 text-blue-700" />
-                    <span>Live GPS Location &amp; Address (Two-Way Live Tracking)</span>
-                  </p>
-                  <p className="text-xs text-slate-600">
-                    Share your live GPS pin so store &amp; delivery partner find you easily — and you can track the delivery partner live after placing the order.
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={gpsLoading}
-                    onClick={handleShareCustomerGps}
-                    className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-700 px-3.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:bg-blue-400"
-                  >
-                    <LocateFixed className="h-3.5 w-3.5" />
-                    <span>{gpsLoading ? 'Detecting GPS...' : customerLat !== null ? 'Refresh Live GPS' : 'Share Live GPS'}</span>
-                  </button>
-                  {customerLat !== null && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setCustomerLat(null);
-                        setCustomerLng(null);
-                      }}
-                      className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
-                    >
-                      Clear
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700">
-                  Live Address / GPS Landmark Note
-                </label>
-                <input
-                  type="text"
-                  value={customerLocationNote}
-                  onChange={(e) => setCustomerLocationNote(e.target.value)}
-                  placeholder="Auto-filled from GPS or type exact gate / gali / shop landmark"
-                  className="mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-xs focus:border-blue-600 focus:outline-none"
-                />
-              </div>
-
-              {gpsError && (
-                <p className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">
-                  {gpsError}
-                </p>
-              )}
-
-              {customerLat !== null && customerLng !== null && (
-                <LiveLocationPreview
-                  title="Your Live Delivery Pin (Visible to Store & Delivery Partner)"
-                  lat={customerLat}
-                  lng={customerLng}
-                  subtitle={customerLocationNote || `${street} ${locality}`.trim()}
-                  heightClass="h-44"
-                />
-              )}
+            <div className="mt-5">
+              <GpsLocationPicker
+                lat={customerLat}
+                lng={customerLng}
+                note={customerLocationNote}
+                onChange={(next) => {
+                  setCustomerLat(next.lat);
+                  setCustomerLng(next.lng);
+                  setCustomerLocationNote(next.note);
+                }}
+              />
             </div>
           </div>
 
@@ -936,33 +966,82 @@ export function CheckoutPage({
           <div className="rounded-xl border border-slate-200 bg-white p-6">
             <h2 className="font-display text-lg font-bold text-slate-900">2. Payment Method</h2>
             <div className="mt-4 space-y-3">
-              <label
-                className={`flex cursor-pointer items-start gap-3 rounded-xl border p-4 ${
+              <div
+                className={`rounded-xl border p-4 ${
                   paymentMethod === 'UPI_DIRECT'
                     ? 'border-blue-600 bg-blue-50/50'
                     : 'border-slate-200 hover:border-slate-300'
                 }`}
               >
-                <input
-                  type="radio"
-                  name="pay_method"
-                  checked={paymentMethod === 'UPI_DIRECT'}
-                  onChange={() => setPaymentMethod('UPI_DIRECT')}
-                  className="mt-1 text-blue-700"
-                />
-                <div className="flex-1">
-                  <div className="flex items-center gap-2">
-                    <Smartphone className="h-4 w-4 text-blue-700" />
-                    <span className="font-semibold text-slate-900">
-                      FamPay UPI QR ({upiId}) — 0% Fee
-                    </span>
+                <label className="flex cursor-pointer items-start gap-3">
+                  <input
+                    type="radio"
+                    name="pay_method"
+                    checked={paymentMethod === 'UPI_DIRECT'}
+                    onChange={() => setPaymentMethod('UPI_DIRECT')}
+                    className="mt-1 text-blue-700"
+                  />
+                  <div className="flex-1">
+                    <div className="flex items-center gap-2">
+                      <Smartphone className="h-4 w-4 text-blue-700" />
+                      <span className="font-semibold text-slate-900">
+                        FamPay / FamX UPI Scanner ({upiId}) — 0% Fee
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs text-slate-600">
+                      Scan our official FamX QR below or pay via FamPay, GPay, PhonePe, Paytm to{' '}
+                      <span className="font-mono font-semibold">{upiId}</span> and enter your UTR number.
+                    </p>
                   </div>
-                  <p className="mt-1 text-xs text-slate-600">
-                    Scan FamPay QR or pay directly via FamPay, Google Pay, PhonePe, Paytm, or BHIM to{' '}
-                    <span className="font-mono font-semibold">{upiId}</span> and enter your UTR number.
-                  </p>
-                </div>
-              </label>
+                </label>
+
+                {paymentMethod === 'UPI_DIRECT' && (
+                  <div className="mt-4 flex flex-col items-center gap-4 rounded-xl border border-blue-200 bg-white p-4 sm:flex-row">
+                    <div className="w-40 shrink-0 overflow-hidden rounded-xl border border-slate-900 bg-slate-950 shadow-sm">
+                      <img
+                        src={OFFICIAL_FAMX_SCANNER_SRC}
+                        alt={`Pawan Karyana Store FamX Scanner ${upiId}`}
+                        referrerPolicy="no-referrer"
+                        className="h-44 w-full object-cover object-bottom"
+                      />
+                    </div>
+                    <div className="flex-1 space-y-2 text-center sm:text-left">
+                      <p className="text-xs font-bold uppercase tracking-wide text-blue-800">
+                        Official Store FamX UPI Scanner
+                      </p>
+                      <p className="text-xs text-slate-600">
+                        Scan with FamPay, PhonePe, GPay or Paytm. Payable after clicking{' '}
+                        <strong>Pay &amp; Confirm</strong>: enter your 12-digit UTR to confirm immediately.
+                      </p>
+                      <div className="flex flex-wrap items-center justify-center gap-2 sm:justify-start">
+                        <span className="rounded bg-slate-100 px-2.5 py-1 font-mono text-xs font-bold text-slate-900">
+                          {upiId}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(upiId);
+                            setCopiedUpi(true);
+                            setTimeout(() => setCopiedUpi(false), 1500);
+                          }}
+                          className="inline-flex items-center gap-1 rounded border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+                        >
+                          <Copy className="h-3 w-3" />
+                          <span>{copiedUpi ? 'Copied UPI' : 'Copy UPI ID'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowFullScanner(true)}
+                          className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          <Maximize2 className="h-3 w-3" />
+                          <span>Zoom QR</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
 
               <label
                 className={`flex cursor-pointer items-start gap-3 rounded-xl border p-4 ${
@@ -1045,16 +1124,24 @@ export function CheckoutPage({
 
             <button
               type="submit"
-              disabled={submitting || !quote || !quote.deliveryEligible || quote.errors.length > 0}
+              disabled={
+                submitting ||
+                Boolean(pendingFeedbackOrder) ||
+                !quote ||
+                !quote.deliveryEligible ||
+                quote.errors.length > 0
+              }
               className="mt-5 flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-blue-700 text-sm font-semibold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-300"
             >
               <ShieldCheck className="h-4 w-4" />
               <span>
                 {submitting
                   ? 'Processing...'
-                  : paymentMethod === 'COD'
-                    ? `Place COD Order · ₹${quote?.grandTotal.toFixed(2)}`
-                    : `Pay ₹${quote?.grandTotal.toFixed(2)} & Confirm`}
+                  : pendingFeedbackOrder
+                    ? 'Submit Delivered Order Rating Above First'
+                    : paymentMethod === 'COD'
+                      ? `Place COD Order · ₹${quote?.grandTotal.toFixed(2)}`
+                      : `Pay ₹${quote?.grandTotal.toFixed(2)} & Confirm`}
               </span>
             </button>
           </div>

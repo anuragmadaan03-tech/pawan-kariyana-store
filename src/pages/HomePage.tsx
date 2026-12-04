@@ -1,5 +1,6 @@
 import { ArrowRight, CheckCircle2, Clock, MapPin, Phone, Search, ShieldCheck, Tag, Truck } from 'lucide-react';
 import { useState } from 'react';
+import { StoreLogoMark } from '../components/NavbarAndFooter.tsx';
 import { ProductCard } from '../components/ProductCard.tsx';
 import { apiRequest } from '../lib/api.ts';
 import type { AppPage, CartItemLocal, Category, Product, StoreInfoBundle } from '../types.ts';
@@ -84,9 +85,12 @@ export function HomePage({
           <div className="grid grid-cols-1 items-stretch gap-8 lg:grid-cols-12">
             <div className="flex flex-col justify-between lg:col-span-6">
               <div>
-                <p className="text-xs font-semibold tracking-wider text-blue-700 uppercase">
-                  Kaithal, Haryana · {live ? live.statusLabel : 'Open Now'}
-                </p>
+                <div className="flex items-center gap-2.5">
+                  <StoreLogoMark sizeClass="h-9 w-9" />
+                  <p className="text-xs font-semibold tracking-wider text-blue-700 uppercase">
+                    Ashoka Garden Colony, Kaithal · {live ? live.statusLabel : 'Open Now'}
+                  </p>
+                </div>
                 <h1 className="mt-3 max-w-xl font-display text-3xl font-extrabold tracking-tight text-slate-900 sm:text-5xl [text-wrap:balance]">
                   Fresh daily groceries delivered across Kaithal.
                 </h1>
@@ -197,7 +201,7 @@ export function HomePage({
             <div className="flex items-start gap-3">
               <ShieldCheck className="mt-0.5 h-5 w-5 text-blue-700 shrink-0" />
               <div>
-                <p className="text-sm font-semibold text-slate-900">UPI, Razorpay & COD</p>
+                <p className="text-sm font-semibold text-slate-900">FamPay / FamX UPI &amp; COD</p>
                 <p className="text-xs text-slate-500">
                   Verified checkout · UPI ID: <span className="font-mono">{live?.settings?.upi_id || '9817041116@fam'}</span>
                 </p>
@@ -206,8 +210,10 @@ export function HomePage({
             <div className="flex items-start gap-3">
               <MapPin className="mt-0.5 h-5 w-5 text-blue-700 shrink-0" />
               <div>
-                <p className="text-sm font-semibold text-slate-900">Main Bazaar, Kaithal</p>
-                <p className="text-xs text-slate-500">Inquiry & Phone Orders: {phone}</p>
+                <p className="text-sm font-semibold text-slate-900">Ashoka Garden Colony, Kaithal</p>
+                <p className="text-xs text-slate-500">
+                  {live?.settings?.address ? 'Gali No. 9, Jat School Gate 4 · ' : ''}Inquiry: {phone}
+                </p>
               </div>
             </div>
           </div>

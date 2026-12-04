@@ -16,6 +16,8 @@ export function OwnerProductsPanel({
 }) {
   const [editingId, setEditingId] = useState<number | null>(null);
   const [showForm, setShowForm] = useState(false);
+  const [prodMsg, setProdMsg] = useState('');
+  const [prodErr, setProdErr] = useState('');
 
   const [name, setName] = useState('');
   const [brand, setBrand] = useState('');
@@ -43,7 +45,14 @@ export function OwnerProductsPanel({
     { weightLabel: '1kg', sku: '', purchasePrice: 80, sellingPrice: 110, discountPrice: '99', stockQty: 25, lowStockThreshold: 10 },
   ]);
 
+  useEffect(() => {
+    if (categories.length > 0 && !categories.some((c) => c.id === categoryId)) {
+      setCategoryId(categories[0].id);
+    }
+  }, [categories, categoryId]);
+
   function openNewForm() {
+    setProdErr('');
     setEditingId(null);
     setName('');
     setBrand('');
@@ -62,6 +71,7 @@ export function OwnerProductsPanel({
   }
 
   function openEditForm(p: Product) {
+    setProdErr('');
     setEditingId(p.id);
     setName(p.name);
     setBrand(p.brand);
@@ -90,6 +100,8 @@ export function OwnerProductsPanel({
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
+    setProdErr('');
+    setProdMsg('');
     const payload = {
       name,
       brand,
@@ -106,13 +118,19 @@ export function OwnerProductsPanel({
         discountPrice: v.discountPrice ? Number(v.discountPrice) : null,
       })),
     };
-    if (editingId) {
-      await apiRequest(`/api/owner/products/${editingId}`, { method: 'PUT', token, body: payload });
-    } else {
-      await apiRequest('/api/owner/products', { method: 'POST', token, body: payload });
+    try {
+      if (editingId) {
+        await apiRequest(`/api/owner/products/${editingId}`, { method: 'PUT', token, body: payload });
+        setProdMsg(`Updated "${name}" successfully!`);
+      } else {
+        await apiRequest('/api/owner/products', { method: 'POST', token, body: payload });
+        setProdMsg(`Added "${name}" to catalogue!`);
+      }
+      setShowForm(false);
+      await onReload();
+    } catch (err) {
+      setProdErr(err instanceof Error ? err.message : 'Unable to save product.');
     }
-    setShowForm(false);
-    await onReload();
   }
 
   return (
@@ -130,6 +148,9 @@ export function OwnerProductsPanel({
           <span>Add New Product</span>
         </button>
       </div>
+
+      {prodMsg && <p className="text-xs font-semibold text-emerald-700">{prodMsg}</p>}
+      {prodErr && <p className="text-xs font-semibold text-red-600">{prodErr}</p>}
 
       {showForm && (
         <form onSubmit={handleSave} className="rounded-xl border border-blue-200 bg-slate-50 p-5 space-y-4">
@@ -177,13 +198,32 @@ export function OwnerProductsPanel({
               onChange={(e) => setExpiryDate(e.target.value)}
               className="h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm"
             />
-            <input
-              type="text"
-              value={imageUrl}
-              onChange={(e) => setImageUrl(e.target.value)}
-              placeholder="Image URL (optional)"
-              className="h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm"
-            />
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={imageUrl}
+                onChange={(e) => setImageUrl(e.target.value)}
+                placeholder="Image URL or Upload →"
+                className="h-10 flex-1 min-w-0 rounded-lg border border-slate-300 bg-white px-3 text-sm"
+              />
+              <label className="inline-flex h-10 cursor-pointer items-center rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap">
+                Upload
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    const reader = new FileReader();
+                    reader.onload = () => {
+                      if (typeof reader.result === 'string') setImageUrl(reader.result);
+                    };
+                    reader.readAsDataURL(file);
+                  }}
+                />
+              </label>
+            </div>
           </div>
 
           <textarea
@@ -365,8 +405,15 @@ export function OwnerProductsPanel({
                   <button
                     type="button"
                     onClick={async () => {
-                      await apiRequest(`/api/owner/products/${p.id}`, { method: 'DELETE', token });
-                      await onReload();
+                      setProdErr('');
+                      setProdMsg('');
+                      try {
+                        await apiRequest(`/api/owner/products/${p.id}`, { method: 'DELETE', token });
+                        setProdMsg(`Removed "${p.name}".`);
+                        await onReload();
+                      } catch (err) {
+                        setProdErr(err instanceof Error ? err.message : 'Unable to delete product.');
+                      }
                     }}
                     className="rounded border border-red-200 px-2.5 py-1 font-semibold text-red-600 hover:bg-red-50"
                   >
@@ -391,20 +438,34 @@ export function OwnerCategoriesPanel({
   categories: Category[];
   onReload: () => Promise<void>;
 }) {
+  const [editingId, setEditingId] = useState<number | null>(null);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [error, setError] = useState('');
+  const [successMsg, setSuccessMsg] = useState('');
 
-  async function handleAdd(e: React.FormEvent) {
+  async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError('');
+    setSuccessMsg('');
     try {
-      await apiRequest('/api/owner/categories', { method: 'POST', token, body: { name, description } });
+      if (editingId) {
+        await apiRequest(`/api/owner/categories/${editingId}`, {
+          method: 'PUT',
+          token,
+          body: { name, description },
+        });
+        setSuccessMsg(`Category "${name}" updated!`);
+        setEditingId(null);
+      } else {
+        await apiRequest('/api/owner/categories', { method: 'POST', token, body: { name, description } });
+        setSuccessMsg(`Category "${name}" created!`);
+      }
       setName('');
       setDescription('');
       await onReload();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to add category.');
+      setError(err instanceof Error ? err.message : 'Unable to save category.');
     }
   }
 
@@ -413,33 +474,53 @@ export function OwnerCategoriesPanel({
       <div className="space-y-3 lg:col-span-7">
         <h2 className="font-display text-xl font-bold text-slate-900">Categories ({categories.length})</h2>
         {categories.map((c) => (
-          <div key={c.id} className="flex items-center justify-between rounded-xl border border-slate-200 bg-white p-4">
+          <div key={c.id} className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4">
             <div>
               <p className="font-semibold text-slate-900">{c.name}</p>
               <p className="text-xs text-slate-500">{c.description} · {c.product_count} products</p>
             </div>
-            <button
-              type="button"
-              onClick={async () => {
-                setError('');
-                try {
-                  await apiRequest(`/api/owner/categories/${c.id}`, { method: 'DELETE', token });
-                  await onReload();
-                } catch (err) {
-                  setError(err instanceof Error ? err.message : 'Delete failed');
-                }
-              }}
-              className="text-slate-400 hover:text-red-600"
-            >
-              <Trash2 className="h-4 w-4" />
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setError('');
+                  setSuccessMsg('');
+                  setEditingId(c.id);
+                  setName(c.name);
+                  setDescription(c.description || '');
+                }}
+                className="rounded border border-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Edit
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  setError('');
+                  setSuccessMsg('');
+                  try {
+                    await apiRequest(`/api/owner/categories/${c.id}`, { method: 'DELETE', token });
+                    setSuccessMsg(`Deleted category "${c.name}".`);
+                    await onReload();
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : 'Delete failed');
+                  }
+                }}
+                className="text-slate-400 hover:text-red-600"
+              >
+                <Trash2 className="h-4 w-4" />
+              </button>
+            </div>
           </div>
         ))}
         {error && <p className="text-xs font-medium text-red-600">{error}</p>}
+        {successMsg && <p className="text-xs font-medium text-emerald-700">{successMsg}</p>}
       </div>
 
-      <form onSubmit={handleAdd} className="rounded-xl border border-slate-200 bg-white p-5 lg:col-span-5 space-y-3 self-start">
-        <h3 className="font-display text-base font-bold text-slate-900">Add Category</h3>
+      <form onSubmit={handleSubmit} className="rounded-xl border border-slate-200 bg-white p-5 lg:col-span-5 space-y-3 self-start">
+        <h3 className="font-display text-base font-bold text-slate-900">
+          {editingId ? 'Edit Category' : 'Add Category'}
+        </h3>
         <input
           type="text"
           required
@@ -455,9 +536,24 @@ export function OwnerCategoriesPanel({
           placeholder="Short description..."
           className="w-full rounded-lg border border-slate-300 p-3 text-sm"
         />
-        <button type="submit" className="h-10 w-full rounded-lg bg-blue-700 text-xs font-semibold text-white">
-          Create Category
-        </button>
+        <div className="flex gap-2">
+          <button type="submit" className="h-10 flex-1 rounded-lg bg-blue-700 text-xs font-semibold text-white">
+            {editingId ? 'Save Category Changes' : 'Create Category'}
+          </button>
+          {editingId && (
+            <button
+              type="button"
+              onClick={() => {
+                setEditingId(null);
+                setName('');
+                setDescription('');
+              }}
+              className="h-10 rounded-lg border border-slate-300 px-3 text-xs font-semibold text-slate-700"
+            >
+              Cancel
+            </button>
+          )}
+        </div>
       </form>
     </div>
   );
@@ -519,21 +615,26 @@ export function OwnerPricePanel({
   }
 
   async function approveAndSavePrices() {
+    setMsg('');
     const updates = Object.entries(draftEdits).map(([vid, vals]) => ({
       variantId: Number(vid),
       newSellingPrice: vals.sell,
       newDiscountPrice: vals.disc ? Number(vals.disc) : null,
     }));
     if (updates.length === 0) return;
-    await apiRequest('/api/owner/prices/bulk-update', {
-      method: 'POST',
-      token,
-      body: { updates, reason },
-    });
-    setDraftEdits({});
-    setSelectedVariantIds([]);
-    setMsg(`Approved & saved ${updates.length} price update(s).`);
-    await Promise.all([loadHistory(), onReload()]);
+    try {
+      await apiRequest('/api/owner/prices/bulk-update', {
+        method: 'POST',
+        token,
+        body: { updates, reason },
+      });
+      setDraftEdits({});
+      setSelectedVariantIds([]);
+      setMsg(`Approved & saved ${updates.length} price update(s).`);
+      await Promise.all([loadHistory(), onReload()]);
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : 'Unable to save price updates.');
+    }
   }
 
   return (
@@ -718,6 +819,8 @@ export function OwnerInventoryPanel({
     Array<{ id: number; product_name: string; weight_label: string; change_qty: number; reason: string; reference_id: string; created_at: string }>
   >([]);
   const [adjustMap, setAdjustMap] = useState<Record<number, number>>({});
+  const [stockMsg, setStockMsg] = useState('');
+  const [stockErr, setStockErr] = useState('');
 
   async function loadInventory() {
     const res = await apiRequest<{ items: typeof items; ledger: typeof ledger }>('/api/owner/inventory', { token });
@@ -726,7 +829,7 @@ export function OwnerInventoryPanel({
   }
 
   useEffect(() => {
-    loadInventory().catch(() => {});
+    loadInventory().catch(() => setStockErr('Unable to load inventory.'));
   }, []);
 
   const lowStock = items.filter((i) => i.stock_qty > 0 && i.stock_qty <= i.low_stock_threshold);
@@ -748,6 +851,9 @@ export function OwnerInventoryPanel({
           <p className="mt-1 font-mono text-2xl font-bold text-red-800 tabular-nums">{outOfStock.length}</p>
         </div>
       </div>
+
+      {stockMsg && <p className="text-xs font-semibold text-emerald-700">{stockMsg}</p>}
+      {stockErr && <p className="text-xs font-semibold text-red-600">{stockErr}</p>}
 
       <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
         <table className="w-full text-left text-xs tabular-nums">
@@ -793,18 +899,26 @@ export function OwnerInventoryPanel({
                     <button
                       type="button"
                       onClick={async () => {
-                        await apiRequest('/api/owner/inventory/adjust', {
-                          method: 'POST',
-                          token,
-                          body: {
-                            variantId: it.id,
-                            newStockQty: adjustMap[it.id] ?? it.stock_qty,
-                            reason: 'Manual count update',
-                          },
-                        });
-                        await Promise.all([loadInventory(), onReload()]);
+                        setStockMsg('');
+                        setStockErr('');
+                        try {
+                          const newQty = adjustMap[it.id] ?? it.stock_qty;
+                          await apiRequest('/api/owner/inventory/adjust', {
+                            method: 'POST',
+                            token,
+                            body: {
+                              variantId: it.id,
+                              newStockQty: newQty,
+                              reason: 'Manual count update',
+                            },
+                          });
+                          setStockMsg(`Updated stock for ${it.product_name} (${it.weight_label}) to ${newQty}.`);
+                          await Promise.all([loadInventory(), onReload()]);
+                        } catch (err) {
+                          setStockErr(err instanceof Error ? err.message : 'Unable to update stock.');
+                        }
                       }}
-                      className="h-8 rounded bg-blue-700 px-3 text-xs font-semibold text-white"
+                      className="h-8 rounded bg-blue-700 px-3 text-xs font-semibold text-white hover:bg-blue-800"
                     >
                       Save
                     </button>

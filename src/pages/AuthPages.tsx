@@ -1,5 +1,6 @@
 import { Lock, ShieldCheck, UserPlus } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { StoreLogoMark } from '../components/NavbarAndFooter.tsx';
 import { apiRequest } from '../lib/api.ts';
 import type { AppPage, AuthUser } from '../types.ts';
 
@@ -36,6 +37,10 @@ export function CustomerLoginPage({
   return (
     <main className="mx-auto max-w-md px-4 py-12 sm:px-6">
       <div className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8">
+        <div className="mb-3 flex items-center gap-2.5">
+          <StoreLogoMark sizeClass="h-10 w-10" />
+          <span className="font-display text-base font-bold text-slate-900">Pawan Karyana Store</span>
+        </div>
         <h1 className="font-display text-2xl font-bold text-slate-900">Customer Sign In</h1>
         <p className="mt-1 text-sm text-slate-600">
           Access your saved Kaithal addresses, wishlist, order tracking, and PDF invoices.
@@ -127,6 +132,10 @@ export function CustomerRegisterPage({
   return (
     <main className="mx-auto max-w-md px-4 py-12 sm:px-6">
       <div className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8">
+        <div className="mb-3 flex items-center gap-2.5">
+          <StoreLogoMark sizeClass="h-10 w-10" />
+          <span className="font-display text-base font-bold text-slate-900">Pawan Karyana Store</span>
+        </div>
         <div className="flex items-center gap-2 text-blue-700">
           <UserPlus className="h-5 w-5" />
           <span className="text-xs font-semibold uppercase tracking-wide">Customer Registration</span>
@@ -281,6 +290,10 @@ export function OwnerLoginPage({
   return (
     <main className="mx-auto max-w-md px-4 py-12 sm:px-6">
       <div className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8">
+        <div className="mb-3 flex items-center gap-2.5">
+          <StoreLogoMark sizeClass="h-10 w-10" />
+          <span className="font-display text-base font-bold text-slate-900">Pawan Karyana Store</span>
+        </div>
         <div className="flex items-center gap-2 text-blue-700">
           <Lock className="h-5 w-5" />
           <span className="text-xs font-semibold uppercase tracking-wide">

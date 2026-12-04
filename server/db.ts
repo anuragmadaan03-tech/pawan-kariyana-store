@@ -134,7 +134,7 @@ export function initDatabase(): void {
       phone TEXT NOT NULL DEFAULT '9817041116',
       whatsapp_number TEXT NOT NULL DEFAULT '9817041116',
       upi_id TEXT NOT NULL DEFAULT '9817041116@fam',
-      address TEXT NOT NULL DEFAULT 'Main Bazaar, Near Sabzi Mandi, Kaithal, Haryana 136027',
+      address TEXT NOT NULL DEFAULT 'Ashoka Garden Colony, Gali No. 9, Jat School Gate No. 4 Samne Wali Gali, Luminous Center ke Samne, Pawan Karyana Store, Kaithal, Haryana 136027',
       gstin TEXT NOT NULL DEFAULT '06AABCP1234K1Z5',
       is_open INTEGER NOT NULL DEFAULT 1,
       online_orders_paused INTEGER NOT NULL DEFAULT 0,
@@ -307,6 +307,23 @@ export function initDatabase(): void {
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS order_feedback (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      order_id INTEGER UNIQUE NOT NULL,
+      user_id INTEGER,
+      customer_name TEXT NOT NULL,
+      customer_phone TEXT NOT NULL,
+      overall_rating INTEGER NOT NULL CHECK(overall_rating >= 1 AND overall_rating <= 5),
+      delivery_rating INTEGER NOT NULL DEFAULT 5 CHECK(delivery_rating >= 1 AND delivery_rating <= 5),
+      review_comment TEXT NOT NULL,
+      has_complaint INTEGER NOT NULL DEFAULT 0,
+      complaint_type TEXT DEFAULT '',
+      complaint_message TEXT DEFAULT '',
+      complaint_id INTEGER,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
+    );
+
     CREATE TABLE IF NOT EXISTS notifications (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       recipient_role TEXT NOT NULL CHECK(recipient_role IN ('owner', 'customer')),
@@ -357,6 +374,25 @@ function ensureOrderColumns(): void {
       db.exec(`ALTER TABLE orders ADD COLUMN ${col} ${def}`);
     }
   }
+
+  // Update legacy Sabzi Mandi default address to new Ashoka Garden Colony address
+  const NEW_STORE_ADDRESS =
+    'Ashoka Garden Colony, Gali No. 9, Jat School Gate No. 4 Samne Wali Gali, Luminous Center ke Samne, Pawan Karyana Store, Kaithal, Haryana 136027';
+  db.prepare(
+    `UPDATE store_settings
+     SET address = ?, updated_at = datetime('now')
+     WHERE id = 1 AND (address LIKE '%Main Bazaar%' OR address = '')`
+  ).run(NEW_STORE_ADDRESS);
+
+  const hasAshokaArea = db
+    .prepare(`SELECT id FROM delivery_areas WHERE pincode = '136027' AND locality LIKE '%Ashoka Garden%' LIMIT 1`)
+    .get();
+  if (!hasAshokaArea) {
+    db.prepare('INSERT INTO delivery_areas (pincode, locality, is_active) VALUES (?, ?, 1)').run(
+      '136027',
+      'Ashoka Garden Colony & Jat School Gate 4, Kaithal'
+    );
+  }
 }
 
 function seedInitialData(): void {
@@ -373,7 +409,7 @@ function seedInitialData(): void {
       '9817041116',
       '9817041116',
       '9817041116@fam',
-      'Main Bazaar, Near Sabzi Mandi, Kaithal, Haryana 136027',
+      'Ashoka Garden Colony, Gali No. 9, Jat School Gate No. 4 Samne Wali Gali, Luminous Center ke Samne, Pawan Karyana Store, Kaithal, Haryana 136027',
       '06AABCP1234K1Z5',
       'Free Same-Day Delivery in Kaithal on orders above ₹499 · Direct UPI: 9817041116@fam'
     );
@@ -393,6 +429,7 @@ function seedInitialData(): void {
   if (areaCount === 0) {
     const insertArea = db.prepare('INSERT INTO delivery_areas (pincode, locality, is_active) VALUES (?, ?, 1)');
     const areas: [string, string][] = [
+      ['136027', 'Ashoka Garden Colony & Jat School Gate 4, Kaithal'],
       ['136027', 'Model Town, Kaithal'],
       ['136027', 'Sector 19 & Sector 20 HUDA, Kaithal'],
       ['136027', 'Main Bazaar & Sabzi Mandi, Kaithal'],

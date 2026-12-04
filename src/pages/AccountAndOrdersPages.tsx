@@ -1,8 +1,8 @@
 import {
+  AlertTriangle,
   Bell,
   Download,
   Heart,
-  LocateFixed,
   LogOut,
   MapPin,
   MessageCircle,
@@ -15,7 +15,12 @@ import {
   Truck,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { LiveLocationPreview, requestCurrentGpsLocation } from '../components/LiveLocationMap.tsx';
+import { DeliveredFeedbackCard } from '../components/DeliveredFeedbackCard.tsx';
+import {
+  GpsLocationPicker,
+  LiveLocationPreview,
+  STORE_DEFAULT_GPS,
+} from '../components/LiveLocationMap.tsx';
 import { ProductCard } from '../components/ProductCard.tsx';
 import { apiRequest } from '../lib/api.ts';
 import { downloadOrderInvoicePdf, printOrderInvoicePdf } from '../lib/invoicePdf.ts';
@@ -70,7 +75,7 @@ export function MyAccountPage({
   // New Address Form
   const [addrLabel, setAddrLabel] = useState('Home');
   const [addrStreet, setAddrStreet] = useState('');
-  const [addrLocality, setAddrLocality] = useState('Model Town, Kaithal');
+  const [addrLocality, setAddrLocality] = useState('Ashoka Garden Colony, Kaithal');
   const [addrPin, setAddrPin] = useState('136027');
 
   // New Complaint Form
@@ -189,7 +194,16 @@ export function MyAccountPage({
 
       <div className="mt-6">
         {tab === 'orders' && (
-          <OrdersListView orders={orders} storeInfo={storeInfo} onNavigate={onNavigate} />
+          <OrdersListView
+            orders={orders}
+            storeInfo={storeInfo}
+            token={token}
+            user={user}
+            onOrderUpdated={(updated) =>
+              setOrders((prev) => prev.map((o) => (o.id === updated.id ? updated : o)))
+            }
+            onNavigate={onNavigate}
+          />
         )}
 
         {tab === 'addresses' && (
@@ -418,10 +432,16 @@ export function MyAccountPage({
 function OrdersListView({
   orders,
   storeInfo,
+  token,
+  user,
+  onOrderUpdated,
   onNavigate,
 }: {
   orders: Order[];
   storeInfo: StoreInfoBundle | null;
+  token?: string | null;
+  user?: AuthUser | null;
+  onOrderUpdated?: (updated: Order) => void;
   onNavigate: (page: AppPage, extra?: { trackNumber?: string }) => void;
 }) {
   if (orders.length === 0) {
@@ -440,8 +460,26 @@ function OrdersListView({
     );
   }
 
+  const pendingDeliveredFeedbackCount = orders.filter(
+    (o) => o.order_status === 'Delivered' && !o.feedback
+  ).length;
+
   return (
     <div className="space-y-4">
+      {pendingDeliveredFeedbackCount > 0 && (
+        <div className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950">
+          <AlertTriangle className="mt-0.5 h-4 w-4 text-amber-700 shrink-0" />
+          <div>
+            <p className="font-bold">
+              Action Required: {pendingDeliveredFeedbackCount} Delivered Order(s) Need Compulsory Rating &amp; Complaint Check
+            </p>
+            <p className="mt-0.5 text-amber-900">
+              Please submit your star rating &amp; complaint confirmation on your delivered order(s) below.
+            </p>
+          </div>
+        </div>
+      )}
+
       {orders.map((order) => {
         const instructions = order.delivery_instructions || order.notes;
         const hasPartnerInfo =
@@ -502,6 +540,16 @@ function OrdersListView({
                 </p>
               ))}
             </div>
+
+            {order.order_status === 'Delivered' && (
+              <DeliveredFeedbackCard
+                order={order}
+                token={token}
+                user={user}
+                compact
+                onSubmitted={onOrderUpdated}
+              />
+            )}
 
             <div className="flex flex-wrap gap-2 pt-1">
               <button
@@ -576,7 +624,16 @@ export function MyOrdersPage({
   return (
     <main className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
       <h1 className="mb-6 font-display text-2xl font-bold text-slate-900 sm:text-3xl">My Orders</h1>
-      <OrdersListView orders={orders} storeInfo={storeInfo} onNavigate={onNavigate} />
+      <OrdersListView
+        orders={orders}
+        storeInfo={storeInfo}
+        token={token}
+        user={user}
+        onOrderUpdated={(updated) =>
+          setOrders((prev) => prev.map((o) => (o.id === updated.id ? updated : o)))
+        }
+        onNavigate={onNavigate}
+      />
     </main>
   );
 }
@@ -599,6 +656,8 @@ export function OrderTrackingPage({
 
   // Customer live update fields on tracking page
   const [verifyPhone, setVerifyPhone] = useState(user?.phone || '');
+  const [custLat, setCustLat] = useState<number | null>(null);
+  const [custLng, setCustLng] = useState<number | null>(null);
   const [custNote, setCustNote] = useState('');
   const [custInstr, setCustInstr] = useState('');
   const [gpsUpdating, setGpsUpdating] = useState(false);
@@ -612,6 +671,8 @@ export function OrderTrackingPage({
       const data = await apiRequest<{ order: Order }>(`/api/orders/track/${encodeURIComponent(orderNum.trim())}`);
       setOrder(data.order);
       if (!silent) {
+        setCustLat(typeof data.order.customer_lat === 'number' ? data.order.customer_lat : null);
+        setCustLng(typeof data.order.customer_lng === 'number' ? data.order.customer_lng : null);
         setCustNote(data.order.customer_location_note || '');
         setCustInstr(data.order.delivery_instructions || data.order.notes || '');
       }
@@ -643,25 +704,11 @@ export function OrderTrackingPage({
     return () => clearInterval(timer);
   }, [order?.order_number, order?.order_status]);
 
-  async function handleCustomerShareLiveGps(withGps: boolean) {
+  async function handleSaveCustomerLocation() {
     if (!order) return;
     setLocMsg('');
     setGpsUpdating(true);
     try {
-      let lat: number | null = order.customer_lat ?? null;
-      let lng: number | null = order.customer_lng ?? null;
-      let resolvedNote = custNote;
-
-      if (withGps) {
-        const pt = await requestCurrentGpsLocation();
-        lat = pt.lat;
-        lng = pt.lng;
-        if (pt.address && !resolvedNote) {
-          resolvedNote = pt.address;
-          setCustNote(pt.address);
-        }
-      }
-
       const resp = await apiRequest<{ order: Order }>(
         `/api/orders/track/${encodeURIComponent(order.order_number)}/customer-location`,
         {
@@ -669,19 +716,15 @@ export function OrderTrackingPage({
           token: token || null,
           body: {
             customerPhone: verifyPhone || user?.phone || '',
-            customerLat: lat,
-            customerLng: lng,
-            customerLocationNote: resolvedNote,
+            customerLat: custLat,
+            customerLng: custLng,
+            customerLocationNote: custNote,
             deliveryInstructions: custInstr,
           },
         }
       );
       setOrder(resp.order);
-      setLocMsg(
-        withGps
-          ? 'Your live GPS location & instructions are now visible to Pawan Karyana Store!'
-          : 'Your live address note & order instructions were updated!'
-      );
+      setLocMsg('Your live GPS location, address landmark & instructions are now visible to Pawan Karyana Store!');
     } catch (err) {
       setLocMsg(err instanceof Error ? err.message : 'Unable to update live location.');
     } finally {
@@ -796,13 +839,22 @@ export function OrderTrackingPage({
             </div>
           )}
 
+          {order.order_status === 'Delivered' && (
+            <DeliveredFeedbackCard
+              order={order}
+              token={token}
+              user={user}
+              onSubmitted={(updated) => setOrder(updated)}
+            />
+          )}
+
           {/* Customer Sees Delivery Partner Live Location */}
           <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="flex items-center gap-1.5 font-display text-base font-bold text-slate-900">
                   <Truck className="h-4 w-4 text-emerald-700" />
-                  <span>Delivery Partner Live Location</span>
+                  <span>Delivery Partner &amp; Store Live Location</span>
                 </h2>
                 {order.delivery_partner_name || order.delivery_partner_phone ? (
                   <p className="mt-0.5 text-xs text-slate-700">
@@ -812,7 +864,7 @@ export function OrderTrackingPage({
                   </p>
                 ) : (
                   <p className="mt-0.5 text-xs text-slate-600">
-                    Delivery partner &amp; live GPS will appear here as soon as your order is dispatched.
+                    Showing Pawan Karyana Store dispatch origin (Ashoka Garden Colony, Gali No. 9, Jat School Gate No. 4, Kaithal). Live partner GPS appears as soon as dispatched.
                   </p>
                 )}
               </div>
@@ -844,18 +896,25 @@ export function OrderTrackingPage({
               </p>
             )}
 
-            {typeof order.delivery_partner_lat === 'number' && typeof order.delivery_partner_lng === 'number' && (
-              <LiveLocationPreview
-                title={`Delivery Partner: ${order.delivery_partner_name || 'On the way'}`}
-                lat={order.delivery_partner_lat}
-                lng={order.delivery_partner_lng}
-                subtitle={order.delivery_partner_location_note || 'Heading toward your delivery address'}
-                otherLat={order.customer_lat}
-                otherLng={order.customer_lng}
-                otherLabel="Your Location"
-                heightClass="h-56"
-              />
-            )}
+            <LiveLocationPreview
+              title={
+                typeof order.delivery_partner_lat === 'number'
+                  ? `Delivery Partner: ${order.delivery_partner_name || 'On the way'}`
+                  : 'Pawan Karyana Store Dispatch Pin (Ashoka Garden Colony, Kaithal)'
+              }
+              lat={typeof order.delivery_partner_lat === 'number' ? order.delivery_partner_lat : STORE_DEFAULT_GPS.lat}
+              lng={typeof order.delivery_partner_lng === 'number' ? order.delivery_partner_lng : STORE_DEFAULT_GPS.lng}
+              subtitle={
+                order.delivery_partner_location_note ||
+                (typeof order.delivery_partner_lat === 'number'
+                  ? 'Heading toward your delivery address'
+                  : STORE_DEFAULT_GPS.address)
+              }
+              otherLat={order.customer_lat}
+              otherLng={order.customer_lng}
+              otherLabel="Your Location"
+              heightClass="h-56"
+            />
           </div>
 
           {/* Two-Way Customer Live Pin & Instructions Updater */}
@@ -867,22 +926,32 @@ export function OrderTrackingPage({
 
             {typeof order.customer_lat === 'number' && typeof order.customer_lng === 'number' && (
               <LiveLocationPreview
-                title="Your Shared Live Delivery Pin"
+                title="Your Saved Live Delivery Pin"
                 lat={order.customer_lat}
                 lng={order.customer_lng}
                 subtitle={order.customer_location_note || order.delivery_address}
-                otherLat={order.delivery_partner_lat}
-                otherLng={order.delivery_partner_lng}
-                otherLabel="Delivery Partner"
+                otherLat={order.delivery_partner_lat ?? STORE_DEFAULT_GPS.lat}
+                otherLng={order.delivery_partner_lng ?? STORE_DEFAULT_GPS.lng}
+                otherLabel={typeof order.delivery_partner_lat === 'number' ? 'Delivery Partner' : 'Store'}
                 heightClass="h-44"
               />
             )}
 
             {order.order_status !== 'Delivered' && order.order_status !== 'Cancelled' && (
-              <div className="space-y-2.5 pt-1">
-                <p className="text-xs text-slate-600">
-                  Need to update your live GPS pin or order instructions for the delivery partner?
-                </p>
+              <div className="space-y-3 pt-1">
+                <GpsLocationPicker
+                  lat={custLat}
+                  lng={custLng}
+                  note={custNote}
+                  title="Update Your Live GPS Pin or Pick Kaithal Landmark"
+                  subtitle="Detect GPS, pick nearest Kaithal landmark, or paste your Google Maps link and click Save below."
+                  previewTitle="Updated Delivery Pin Preview"
+                  onChange={(next) => {
+                    setCustLat(next.lat);
+                    setCustLng(next.lng);
+                    setCustNote(next.note);
+                  }}
+                />
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   {!user && (
                     <input
@@ -896,38 +965,22 @@ export function OrderTrackingPage({
                   )}
                   <input
                     type="text"
-                    value={custNote}
-                    onChange={(e) => setCustNote(e.target.value)}
-                    placeholder="Live address landmark (e.g. Near Red Gate)"
-                    className="h-9 rounded-lg border border-slate-300 bg-white px-3 text-xs"
-                  />
-                  <input
-                    type="text"
                     value={custInstr}
                     onChange={(e) => setCustInstr(e.target.value)}
                     placeholder="Update order / delivery instructions"
-                    className="h-9 rounded-lg border border-slate-300 bg-white px-3 text-xs sm:col-span-2"
+                    className={`h-9 rounded-lg border border-slate-300 bg-white px-3 text-xs ${
+                      !user ? '' : 'sm:col-span-2'
+                    }`}
                   />
                 </div>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    disabled={gpsUpdating}
-                    onClick={() => handleCustomerShareLiveGps(true)}
-                    className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-700 px-3.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:bg-blue-400"
-                  >
-                    <LocateFixed className="h-3.5 w-3.5" />
-                    <span>{gpsUpdating ? 'Updating GPS...' : 'Share / Refresh My Live GPS'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={gpsUpdating}
-                    onClick={() => handleCustomerShareLiveGps(false)}
-                    className="h-9 rounded-lg border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                  >
-                    Save Instructions &amp; Address Note
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  disabled={gpsUpdating}
+                  onClick={handleSaveCustomerLocation}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-700 px-4 text-xs font-semibold text-white hover:bg-blue-800 disabled:bg-blue-400"
+                >
+                  <span>{gpsUpdating ? 'Saving...' : 'Save Live Pin & Instructions to Store'}</span>
+                </button>
                 {locMsg && <p className="text-xs font-semibold text-blue-800">{locMsg}</p>}
               </div>
             )}

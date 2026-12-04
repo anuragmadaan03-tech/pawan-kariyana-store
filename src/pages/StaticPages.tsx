@@ -1,5 +1,6 @@
 import { Clock, MapPin, MessageCircle, Phone } from 'lucide-react';
 import { useState } from 'react';
+import { StoreLogoMark } from '../components/NavbarAndFooter.tsx';
 import { apiRequest } from '../lib/api.ts';
 import type { StoreInfoBundle } from '../types.ts';
 
@@ -38,13 +39,16 @@ export function ContactPage({ storeInfo }: { storeInfo: StoreInfoBundle | null }
 
   return (
     <main className="mx-auto max-w-7xl px-4 py-10 sm:px-6">
-      <div className="border-b border-slate-200 pb-6">
-        <h1 className="font-display text-2xl font-bold text-slate-900 sm:text-3xl">
-          Contact Pawan Karyana Store
-        </h1>
-        <p className="mt-1 text-sm text-slate-600">
-          Direct inquiry phone, WhatsApp grocery ordering, and customer complaint / price feedback desk.
-        </p>
+      <div className="flex items-center gap-3.5 border-b border-slate-200 pb-6">
+        <StoreLogoMark sizeClass="h-12 w-12" />
+        <div>
+          <h1 className="font-display text-2xl font-bold text-slate-900 sm:text-3xl">
+            Contact Pawan Karyana Store
+          </h1>
+          <p className="mt-1 text-sm text-slate-600">
+            Direct inquiry phone, WhatsApp grocery ordering, and customer complaint / price feedback desk.
+          </p>
+        </div>
       </div>
 
       <div className="mt-8 grid grid-cols-1 gap-8 lg:grid-cols-12">
@@ -55,7 +59,8 @@ export function ContactPage({ storeInfo }: { storeInfo: StoreInfoBundle | null }
               <div>
                 <h2 className="text-sm font-bold text-slate-900">Store Address</h2>
                 <p className="mt-0.5 text-sm text-slate-600">
-                  {settings?.address || 'Main Bazaar, Near Sabzi Mandi, Kaithal, Haryana 136027'}
+                  {settings?.address ||
+                    'Ashoka Garden Colony, Gali No. 9, Jat School Gate No. 4 Samne Wali Gali, Luminous Center ke Samne, Pawan Karyana Store, Kaithal, Haryana 136027'}
                 </p>
               </div>
             </div>
@@ -145,10 +150,15 @@ export function AboutPage({ storeInfo }: { storeInfo: StoreInfoBundle | null }) 
   const settings = storeInfo?.liveStatus?.settings;
   return (
     <main className="mx-auto max-w-4xl px-4 py-10 sm:px-6 space-y-6">
-      <h1 className="font-display text-3xl font-bold text-slate-900">About Pawan Karyana Store</h1>
+      <div className="flex items-center gap-3.5">
+        <StoreLogoMark sizeClass="h-12 w-12" />
+        <h1 className="font-display text-3xl font-bold text-slate-900">About Pawan Karyana Store</h1>
+      </div>
       <p className="text-base leading-relaxed text-slate-700">
-        Located in the heart of Kaithal, Haryana ({settings?.address || 'Main Bazaar, Near Sabzi Mandi, Kaithal'}),
-        Pawan Karyana Store is a trusted family-run grocery and kirana store committed to delivering fresh grains,
+        Located in Kaithal, Haryana (
+        {settings?.address ||
+          'Ashoka Garden Colony, Gali No. 9, Jat School Gate No. 4 Samne Wali Gali, Luminous Center ke Samne, Pawan Karyana Store, Kaithal, Haryana 136027'}
+        ), Pawan Karyana Store is a trusted family-run grocery and kirana store committed to delivering fresh grains,
         pure cold-pressed oils, authentic spices, dairy, and daily household essentials at transparent wholesale-friendly prices.
       </p>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -167,7 +177,7 @@ export function AboutPage({ storeInfo }: { storeInfo: StoreInfoBundle | null }) 
         <div className="rounded-xl border border-slate-200 bg-slate-50 p-5">
           <h2 className="font-display text-base font-bold text-slate-900">Same-Day Kaithal Delivery</h2>
           <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
-            Serving Model Town, HUDA Sectors 19 & 20, Main Bazaar, Ambala Road, Karnal Road, and nearby PIN codes. Call {settings?.phone || '9817041116'}.
+            Serving Ashoka Garden Colony, Jat School Gate 4, Model Town, HUDA Sectors 19 &amp; 20, Ambala Road, Karnal Road, and nearby PIN codes. Call {settings?.phone || '9817041116'}.
           </p>
         </div>
       </div>

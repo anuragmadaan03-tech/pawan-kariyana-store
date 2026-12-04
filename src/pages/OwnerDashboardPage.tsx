@@ -40,6 +40,7 @@ import {
   OwnerPaymentsPanel,
   OwnerScheduleAndSettingsPanel,
 } from '../components/owner/OwnerSettingsAndOrders.tsx';
+import { StoreLogoMark } from '../components/NavbarAndFooter.tsx';
 import { apiRequest } from '../lib/api.ts';
 import {
   playJaiShreeRamTune,
@@ -112,6 +113,7 @@ export function OwnerDashboardPage({
   const [showAlertsDrawer, setShowAlertsDrawer] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [orderRefreshSignal, setOrderRefreshSignal] = useState(0);
+  const [dashboardError, setDashboardError] = useState('');
   const [newOrderBanner, setNewOrderBanner] = useState<{
     orderNumber: string;
     customerName: string;
@@ -231,13 +233,18 @@ export function OwnerDashboardPage({
 
   async function toggleStoreOpenClose() {
     if (!liveStatus || !token) return;
-    const nextOpen = !liveStatus.ownerManualOpen;
-    await apiRequest('/api/owner/store-status', {
-      method: 'PUT',
-      token,
-      body: { isOpen: nextOpen },
-    });
-    await Promise.all([loadDashboardAll(), onRefreshPublicStore()]);
+    setDashboardError('');
+    try {
+      const nextOpen = !liveStatus.ownerManualOpen;
+      await apiRequest('/api/owner/store-status', {
+        method: 'PUT',
+        token,
+        body: { isOpen: nextOpen },
+      });
+      await Promise.all([loadDashboardAll(), onRefreshPublicStore()]);
+    } catch (err) {
+      setDashboardError(err instanceof Error ? err.message : 'Unable to update store status.');
+    }
   }
 
   const navGroups: Array<{ id: OwnerSection; label: string; icon: React.ReactNode }> = [
@@ -274,11 +281,14 @@ export function OwnerDashboardPage({
             >
               {mobileNavOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
             </button>
+            <StoreLogoMark sizeClass="h-10 w-10" />
             <div>
               <h1 className="font-display text-base font-bold text-slate-900 sm:text-lg">
                 Owner Dashboard · Pawan Karyana Store
               </h1>
-              <p className="text-xs text-slate-500">Kaithal, Haryana · Signed in as {user.name}</p>
+              <p className="text-xs text-slate-500">
+                Ashoka Garden Colony, Kaithal · Signed in as {user.name}
+              </p>
             </div>
           </div>
 
@@ -334,9 +344,16 @@ export function OwnerDashboardPage({
             <button
               type="button"
               onClick={async () => {
-                setShowAlertsDrawer((s) => !s);
-                await apiRequest('/api/owner/notifications/read', { method: 'POST', token });
-                await loadDashboardAll();
+                const nextOpen = !showAlertsDrawer;
+                setShowAlertsDrawer(nextOpen);
+                if (nextOpen) {
+                  try {
+                    await apiRequest('/api/owner/notifications/read', { method: 'POST', token });
+                    await loadDashboardAll();
+                  } catch {
+                    // Keep drawer open even if mark-read fails transiently
+                  }
+                }
               }}
               className="relative flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50"
             >
@@ -367,6 +384,17 @@ export function OwnerDashboardPage({
           </div>
         </div>
       </header>
+
+      {dashboardError && (
+        <div className="mx-auto max-w-7xl px-4 pt-3">
+          <div className="flex items-center justify-between rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-semibold text-red-700">
+            <span>{dashboardError}</span>
+            <button type="button" onClick={() => setDashboardError('')} className="underline">
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Live New Order Banner when Jai Shree Ram Tune Plays */}
       {newOrderBanner && (
@@ -665,7 +693,7 @@ export function OwnerDashboardPage({
             <OwnerScheduleAndSettingsPanel
               token={token}
               liveStatus={liveStatus}
-              mode="schedule"
+              mode={section === 'holidays' ? 'holidays' : 'schedule'}
               onReloadStoreInfo={async () => {
                 await Promise.all([loadDashboardAll(), onRefreshPublicStore()]);
               }}

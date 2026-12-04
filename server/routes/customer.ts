@@ -397,7 +397,12 @@ customerRouter.get('/customer/orders', requireAuth, (req: AuthedRequest, res) =>
     .all(req.user!.id, req.user!.phone) as Array<Record<string, unknown>>;
 
   const itemsStmt = db.prepare('SELECT * FROM order_items WHERE order_id = ?');
-  const enriched = orders.map((o) => ({ ...o, items: itemsStmt.all(Number(o.id)) }));
+  const feedbackStmt = db.prepare('SELECT * FROM order_feedback WHERE order_id = ? LIMIT 1');
+  const enriched = orders.map((o) => ({
+    ...o,
+    items: itemsStmt.all(Number(o.id)),
+    feedback: feedbackStmt.get(Number(o.id)) || null,
+  }));
   res.json({ orders: enriched });
 });
 
@@ -411,8 +416,9 @@ customerRouter.get('/orders/track/:orderNumber', (req, res) => {
     return;
   }
   const items = db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(Number(order.id));
+  const feedback = db.prepare('SELECT * FROM order_feedback WHERE order_id = ? LIMIT 1').get(Number(order.id)) || null;
   const storeSettings = db.prepare('SELECT store_name, address, phone, gstin, upi_id FROM store_settings WHERE id = 1').get();
-  res.json({ order: { ...order, items }, storeSettings });
+  res.json({ order: { ...order, items, feedback }, storeSettings });
 });
 
 customerRouter.put('/orders/track/:orderNumber/customer-location', optionalAuth, async (req: AuthedRequest, res) => {
@@ -538,15 +544,188 @@ customerRouter.post('/customer/reviews', optionalAuth, (req: AuthedRequest, res)
   res.status(201).json({ review });
 });
 
+customerRouter.post('/orders/:orderNumber/delivered-feedback', optionalAuth, async (req: AuthedRequest, res) => {
+  const orderNum = String(req.params.orderNumber || '').trim().toUpperCase();
+  const {
+    customerPhone,
+    overallRating,
+    deliveryRating,
+    reviewComment,
+    hasComplaint,
+    complaintType,
+    complaintMessage,
+  } = req.body || {};
+
+  const order = db.prepare('SELECT * FROM orders WHERE UPPER(order_number) = ?').get(orderNum) as
+    | {
+        id: number;
+        order_number: string;
+        user_id: number | null;
+        customer_name: string;
+        customer_phone: string;
+        order_status: string;
+      }
+    | undefined;
+
+  if (!order) {
+    res.status(404).json({ error: `Order ${orderNum} not found.` });
+    return;
+  }
+  if (order.order_status !== 'Delivered') {
+    res.status(400).json({ error: 'Rating & complaint feedback is unlocked once the order status is Delivered.' });
+    return;
+  }
+
+  const cleanPhone = String(customerPhone || req.user?.phone || '').replace(/\D/g, '').slice(-10);
+  const ownsOrder =
+    (req.user && (req.user.id === order.user_id || req.user.phone === order.customer_phone)) ||
+    (cleanPhone.length === 10 && cleanPhone === order.customer_phone);
+
+  if (!ownsOrder) {
+    res.status(403).json({
+      error: 'Please enter the 10-digit mobile number used on this order to submit your rating and complaint.',
+    });
+    return;
+  }
+
+  const cleanOverall = Math.min(5, Math.max(1, Math.round(Number(overallRating) || 0)));
+  const cleanDelivery = Math.min(5, Math.max(1, Math.round(Number(deliveryRating || overallRating) || 0)));
+  const cleanComment = String(reviewComment || '').trim();
+  const reportComplaint = Boolean(hasComplaint);
+  const cleanCompType = String(complaintType || 'Delivery Issue').trim();
+  const cleanCompMsg = String(complaintMessage || '').trim();
+
+  if (!overallRating || cleanOverall < 1 || cleanOverall > 5) {
+    res.status(400).json({ error: 'Please select a star rating (1 to 5) for your delivered order.' });
+    return;
+  }
+  if (cleanComment.length < 3) {
+    res.status(400).json({ error: 'Please write a short review/comment about your order.' });
+    return;
+  }
+  if (reportComplaint && cleanCompMsg.length < 5) {
+    res.status(400).json({ error: 'Please describe your complaint or missing/damaged item details.' });
+    return;
+  }
+
+  const result = db.transaction(() => {
+    const existingFeedback = db.prepare('SELECT * FROM order_feedback WHERE order_id = ?').get(order.id) as
+      | { id: number; complaint_id: number | null }
+      | undefined;
+
+    let complaintId: number | null = existingFeedback?.complaint_id ?? null;
+
+    if (reportComplaint) {
+      if (complaintId) {
+        db.prepare(
+          `UPDATE complaints SET type = ?, message = ?, status = 'Open', updated_at = datetime('now') WHERE id = ?`
+        ).run(cleanCompType, `[Order ${order.order_number}] ${cleanCompMsg}`, complaintId);
+      } else {
+        const compIns = db
+          .prepare(
+            `INSERT INTO complaints (user_id, order_id, customer_name, customer_phone, type, message, status)
+             VALUES (?, ?, ?, ?, ?, ?, 'Open')`
+          )
+          .run(
+            order.user_id ?? req.user?.id ?? null,
+            order.id,
+            order.customer_name,
+            order.customer_phone,
+            cleanCompType,
+            `[Order ${order.order_number}] ${cleanCompMsg}`
+          );
+        complaintId = Number(compIns.lastInsertRowid);
+      }
+    }
+
+    if (existingFeedback) {
+      db.prepare(
+        `UPDATE order_feedback
+         SET overall_rating = ?, delivery_rating = ?, review_comment = ?,
+             has_complaint = ?, complaint_type = ?, complaint_message = ?, complaint_id = ?
+         WHERE id = ?`
+      ).run(
+        cleanOverall,
+        cleanDelivery,
+        cleanComment,
+        reportComplaint ? 1 : 0,
+        reportComplaint ? cleanCompType : '',
+        reportComplaint ? cleanCompMsg : '',
+        complaintId,
+        existingFeedback.id
+      );
+    } else {
+      db.prepare(
+        `INSERT INTO order_feedback (
+          order_id, user_id, customer_name, customer_phone, overall_rating, delivery_rating,
+          review_comment, has_complaint, complaint_type, complaint_message, complaint_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        order.id,
+        order.user_id ?? req.user?.id ?? null,
+        order.customer_name,
+        order.customer_phone,
+        cleanOverall,
+        cleanDelivery,
+        cleanComment,
+        reportComplaint ? 1 : 0,
+        reportComplaint ? cleanCompType : '',
+        reportComplaint ? cleanCompMsg : '',
+        complaintId
+      );
+
+      // Publish product review for ordered items on first feedback submission
+      const orderProducts = db
+        .prepare('SELECT DISTINCT product_id FROM order_items WHERE order_id = ?')
+        .all(order.id) as Array<{ product_id: number }>;
+      const insRev = db.prepare(
+        'INSERT INTO reviews (product_id, user_id, customer_name, rating, comment) VALUES (?, ?, ?, ?, ?)'
+      );
+      for (const p of orderProducts) {
+        insRev.run(p.product_id, order.user_id ?? req.user?.id ?? null, order.customer_name, cleanOverall, cleanComment);
+      }
+    }
+
+    return {
+      feedback: db.prepare('SELECT * FROM order_feedback WHERE order_id = ?').get(order.id),
+      complaintId,
+    };
+  })();
+
+  await dispatchNotification({
+    recipientRole: 'owner',
+    type: reportComplaint ? 'complaint' : 'order_rating',
+    title: reportComplaint
+      ? `Delivered Order Complaint · ${order.order_number}`
+      : `Delivered Order Rated ${cleanOverall}/5 ★ · ${order.order_number}`,
+    message: reportComplaint
+      ? `${order.customer_name} (${order.customer_phone}) rated ${cleanOverall}/5 & reported ${cleanCompType}: ${cleanCompMsg}`
+      : `${order.customer_name} rated Order ${cleanOverall}/5 ★ (Delivery ${cleanDelivery}/5 ★): "${cleanComment}"`,
+  });
+
+  const updatedOrder = db.prepare('SELECT * FROM orders WHERE id = ?').get(order.id);
+  const items = db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(order.id);
+  res.status(201).json({
+    feedback: result.feedback,
+    order: { ...(updatedOrder as object), items, feedback: result.feedback },
+  });
+});
+
 customerRouter.get('/customer/complaints', requireAuth, (req: AuthedRequest, res) => {
   const complaints = db
-    .prepare('SELECT * FROM complaints WHERE user_id = ? OR customer_phone = ? ORDER BY id DESC')
+    .prepare(
+      `SELECT c.*, o.order_number
+       FROM complaints c
+       LEFT JOIN orders o ON o.id = c.order_id
+       WHERE c.user_id = ? OR c.customer_phone = ?
+       ORDER BY c.id DESC`
+    )
     .all(req.user!.id, req.user!.phone);
   res.json({ complaints });
 });
 
 customerRouter.post('/customer/complaints', optionalAuth, async (req: AuthedRequest, res) => {
-  const { orderId, customerName, customerPhone, type, message } = req.body || {};
+  const { orderId, orderNumber, customerName, customerPhone, type, message } = req.body || {};
   const cleanName = String(customerName || req.user?.name || '').trim();
   const cleanPhone = String(customerPhone || req.user?.phone || '').replace(/\D/g, '').slice(-10);
   const cleanType = String(type || 'Delivery Issue').trim();
@@ -557,12 +736,20 @@ customerRouter.post('/customer/complaints', optionalAuth, async (req: AuthedRequ
     return;
   }
 
+  let resolvedOrderId = orderId ? Number(orderId) : null;
+  if (!resolvedOrderId && orderNumber) {
+    const foundOrder = db
+      .prepare('SELECT id FROM orders WHERE UPPER(order_number) = ?')
+      .get(String(orderNumber).trim().toUpperCase()) as { id: number } | undefined;
+    if (foundOrder) resolvedOrderId = foundOrder.id;
+  }
+
   const ins = db
     .prepare(
       `INSERT INTO complaints (user_id, order_id, customer_name, customer_phone, type, message, status)
        VALUES (?, ?, ?, ?, ?, ?, 'Open')`
     )
-    .run(req.user?.id ?? null, orderId ? Number(orderId) : null, cleanName, cleanPhone, cleanType, cleanMsg);
+    .run(req.user?.id ?? null, resolvedOrderId, cleanName, cleanPhone, cleanType, cleanMsg);
 
   await dispatchNotification({
     recipientRole: 'owner',
