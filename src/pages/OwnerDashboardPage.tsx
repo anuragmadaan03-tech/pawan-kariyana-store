@@ -8,6 +8,7 @@ import {
   FolderTree,
   IndianRupee,
   LogOut,
+  MapPin,
   Menu,
   MessageSquareWarning,
   Package,
@@ -23,6 +24,7 @@ import {
   VolumeX,
   Warehouse,
   X,
+  Zap,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { BillScannerPanel } from '../components/owner/BillScannerPanel.tsx';
@@ -288,8 +290,8 @@ export function OwnerDashboardPage({
               <h1 className="font-display text-base font-bold text-slate-900 sm:text-lg">
                 Owner Dashboard · Pawan Karyana Store
               </h1>
-              <p className="text-xs text-slate-500">
-                Ashoka Garden Colony, Kaithal · Signed in as {user.name}
+              <p className="text-xs text-slate-500 truncate max-w-md">
+                {liveStatus?.settings?.address ? liveStatus.settings.address.slice(0, 62) : 'Ashoka Garden Colony, Kaithal'} · Signed in as {user.name}
               </p>
             </div>
           </div>
@@ -502,11 +504,27 @@ export function OwnerDashboardPage({
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
+                  onClick={() => setSection('products')}
+                  className="inline-flex h-10 items-center gap-2 rounded-lg bg-emerald-600 px-4 text-xs font-semibold text-white hover:bg-emerald-700"
+                >
+                  <Zap className="h-4 w-4" />
+                  <span>Fast Add Products</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setSection('bill-scanner')}
-                  className="inline-flex h-10 items-center gap-2 rounded-lg bg-blue-700 px-4 text-xs font-semibold text-white"
+                  className="inline-flex h-10 items-center gap-2 rounded-lg bg-blue-700 px-4 text-xs font-semibold text-white hover:bg-blue-800"
                 >
                   <ScanLine className="h-4 w-4" />
-                  <span>Scan Purchase Bill</span>
+                  <span>AI Bill Scanner</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSection('website')}
+                  className="inline-flex h-10 items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 text-xs font-semibold text-blue-800 hover:bg-blue-100"
+                >
+                  <MapPin className="h-4 w-4" />
+                  <span>Set Exact Shop Location</span>
                 </button>
                 <button
                   type="button"
@@ -643,6 +661,7 @@ export function OwnerDashboardPage({
               token={token}
               products={ownerProducts}
               categories={ownerCategories}
+              onOpenFastAdd={() => setSection('products')}
               onInventoryUpdated={async () => {
                 await Promise.all([loadDashboardAll(), onRefreshPublicStore()]);
               }}

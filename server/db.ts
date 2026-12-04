@@ -136,6 +136,8 @@ export function initDatabase(): void {
       whatsapp_number TEXT NOT NULL DEFAULT '9817041116',
       upi_id TEXT NOT NULL DEFAULT '9817041116@fam',
       address TEXT NOT NULL DEFAULT 'Ashoka Garden Colony, Gali No. 9, Jat School Gate No. 4 Samne Wali Gali, Luminous Center ke Samne, Pawan Karyana Store, Kaithal, Haryana 136027',
+      store_lat REAL NOT NULL DEFAULT 29.8012,
+      store_lng REAL NOT NULL DEFAULT 76.4118,
       gstin TEXT NOT NULL DEFAULT '06AABCP1234K1Z5',
       is_open INTEGER NOT NULL DEFAULT 1,
       online_orders_paused INTEGER NOT NULL DEFAULT 0,
@@ -383,6 +385,8 @@ function ensureOrderColumns(): void {
     ['backup_upi_id', "TEXT DEFAULT ''"],
     ['primary_qr_image', "TEXT DEFAULT ''"],
     ['backup_qr_image', "TEXT DEFAULT ''"],
+    ['store_lat', 'REAL DEFAULT 29.8012'],
+    ['store_lng', 'REAL DEFAULT 76.4118'],
   ];
   for (const [col, def] of storeMigrations) {
     if (!existingStoreCols.has(col)) {

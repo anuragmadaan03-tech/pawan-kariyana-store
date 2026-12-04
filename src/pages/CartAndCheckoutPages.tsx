@@ -18,7 +18,7 @@ import {
 import QRCode from 'qrcode';
 import { useEffect, useState } from 'react';
 import { DeliveredFeedbackCard } from '../components/DeliveredFeedbackCard.tsx';
-import { GpsLocationPicker, LiveLocationPreview } from '../components/LiveLocationMap.tsx';
+import { GpsLocationPicker, LiveLocationPreview, getStoreGpsPoint } from '../components/LiveLocationMap.tsx';
 import { ProductVisual } from '../components/ProductVisual.tsx';
 import { apiRequest } from '../lib/api.ts';
 import { downloadOrderInvoicePdf, printOrderInvoicePdf } from '../lib/invoicePdf.ts';
@@ -1212,6 +1212,7 @@ export function CheckoutPage({
                 lat={customerLat}
                 lng={customerLng}
                 note={customerLocationNote}
+                storeOrigin={getStoreGpsPoint(storeInfo?.liveStatus?.settings)}
                 onChange={(next) => {
                   setCustomerLat(next.lat);
                   setCustomerLng(next.lng);

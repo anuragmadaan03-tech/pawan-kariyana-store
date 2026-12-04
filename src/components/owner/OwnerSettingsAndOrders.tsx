@@ -15,7 +15,7 @@ import type {
 import {
   GpsLocationPicker,
   LiveLocationPreview,
-  STORE_DEFAULT_GPS,
+  getStoreGpsPoint,
   parseLocationInput,
   requestCurrentGpsLocation,
 } from '../LiveLocationMap.tsx';
@@ -473,18 +473,19 @@ export function OwnerOrdersPanel({
                       </button>
                       <button
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
+                          const shopPin = getStoreGpsPoint(liveStatus?.settings);
                           updateDraft(o.id, {
-                            lat: String(STORE_DEFAULT_GPS.lat),
-                            lng: String(STORE_DEFAULT_GPS.lng),
+                            lat: String(shopPin.lat),
+                            lng: String(shopPin.lng),
                             note:
                               draft.note ||
-                              'At Pawan Karyana Store, Ashoka Garden Colony Gali No. 9, Jat School Gate No. 4, Kaithal',
-                          })
-                        }
+                              `At ${liveStatus?.settings?.store_name || 'Pawan Karyana Store'}, ${liveStatus?.settings?.address || 'Kaithal'}`,
+                          });
+                        }}
                         className="h-8 rounded-lg border border-slate-300 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
                       >
-                        Store Pin (Ashoka Garden)
+                        Store Pin (Exact Shop)
                       </button>
                       <button
                         type="button"
@@ -512,6 +513,7 @@ export function OwnerOrdersPanel({
                       lat={draft.lat ? Number(draft.lat) : null}
                       lng={draft.lng ? Number(draft.lng) : null}
                       note={draft.note}
+                      storeOrigin={getStoreGpsPoint(liveStatus?.settings)}
                       title="Pick Delivery Partner Live Pin on Kaithal Map"
                       subtitle="Tap anywhere on the map to set the delivery rider's live GPS pin, then click Save & Share Partner Location below."
                       previewTitle="Delivery Partner GPS Pin (Tap/Drag)"
@@ -1572,6 +1574,12 @@ export function OwnerScheduleAndSettingsPanel({
   const [upiId, setUpiId] = useState(s.upi_id);
   const [backupUpiId, setBackupUpiId] = useState(s.backup_upi_id || '');
   const [address, setAddress] = useState(s.address);
+  const [storeLat, setStoreLat] = useState<number | null>(
+    typeof s.store_lat === 'number' ? s.store_lat : 29.8012
+  );
+  const [storeLng, setStoreLng] = useState<number | null>(
+    typeof s.store_lng === 'number' ? s.store_lng : 76.4118
+  );
   const [gstin, setGstin] = useState(s.gstin);
   const [notice, setNotice] = useState(s.special_notice);
   const [savedMsg, setSavedMsg] = useState('');
@@ -1605,6 +1613,8 @@ export function OwnerScheduleAndSettingsPanel({
     setUpiId(next.upi_id);
     setBackupUpiId(next.backup_upi_id || '');
     setAddress(next.address);
+    setStoreLat(typeof next.store_lat === 'number' ? next.store_lat : 29.8012);
+    setStoreLng(typeof next.store_lng === 'number' ? next.store_lng : 76.4118);
     setGstin(next.gstin);
     setNotice(next.special_notice);
   }, [liveStatus.settings]);
@@ -1637,6 +1647,8 @@ export function OwnerScheduleAndSettingsPanel({
                 upiId,
                 backupUpiId,
                 address,
+                storeLat,
+                storeLng,
                 gstin,
                 specialNotice: notice,
               }
@@ -1708,6 +1720,25 @@ export function OwnerScheduleAndSettingsPanel({
                 </button>
               </div>
               <input type="text" required value={address} onChange={(e) => setAddress(e.target.value)} className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm" />
+            </div>
+            <div className="sm:col-span-2">
+              <GpsLocationPicker
+                lat={storeLat}
+                lng={storeLng}
+                note={address}
+                showStorePin={false}
+                title="Exact Dukan GPS Location (Apni Dukan Ki Sahi Pin Set Karein)"
+                subtitle="Google Maps link paste karein, 'Detect My Live GPS' dabayein, ya map par apni dukan ke gate/gali par tap karein aur niche Save dabayein."
+                previewTitle="Pawan Karyana Store Exact Location Pin (Tap/Drag)"
+                noteLabel="Store Address synced with Map"
+                onChange={(next) => {
+                  setStoreLat(next.lat);
+                  setStoreLng(next.lng);
+                  if (next.note && next.note !== address && !next.note.startsWith('Pinned at ')) {
+                    setAddress(next.note);
+                  }
+                }}
+              />
             </div>
             <div className="sm:col-span-2">
               <label className="block text-xs font-semibold text-slate-700">Homepage Notice</label>

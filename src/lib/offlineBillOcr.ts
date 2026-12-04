@@ -390,14 +390,14 @@ function stripTableBorders(line: string): string {
 
 function isGibberishOrMetadataLine(line: string): boolean {
   const trimmed = stripTableBorders(line);
-  if (trimmed.length < 3) return true;
+  if (trimmed.length < 4) return true;
 
-  // Reject invoice header/footer/metadata lines (keep specific to billing phrases, never drop product words)
+  // Reject invoice header/footer/metadata lines including common Tesseract misreads of billing fields
   if (
-    /\b(tax\s*invoice|bill\s*of\s*supply|cash\s*memo|proforma\s*invoice|quotation|particulars|description\s*of\s*goods|item\s*description|s\.?\s*no|sr\.?\s*no|hsn\s*\/?\s*sac|gstin|uin\s*no|pan\s*no|fssai|cgst|sgst|igst|utgst|round\s*off|sub\s*total|subtotal|grand\s*total|net\s*amount|net\s*payable|total\s*amount|total\s*qty|bill\s*total|balance\s*due|amount\s*in\s*words|terms\s*&|e\.?\s*&\s*o\.?\s*e|authorised|authorized|signatory|for\s+.*traders|bank\s*name|ifsc|a\/c\s*no|account\s*no|upi\s*id|thank\s*you|visit\s*again|invoice\s*no|invoice\s*date|inv\.?\s*no|bill\s*no|bill\s*date|challan\s*no|order\s*no|ref\.?\s*no|po\s*no|lr\s*no|vehicle\s*no|dispatch\s*through|transport\s*name|buyer\s*name|consignee|bill\s*to|ship\s*to|deliver\s*to|state\s*code)\b/i.test(
+    /\b(tax\s*invoice|bill\s*of\s*supply|cash\s*memo|proforma\s*invoice|quotation|particulars|description\s*of\s*goods|item\s*description|s\.?\s*no|sr\.?\s*no|hsn\s*\/?\s*sac|gstin|uin\s*no|pan\s*no|fssai|cgst|sgst|igst|utgst|round\s*off|sub\s*total|subtotal|grand\s*total|net\s*amount|net\s*payable|total\s*amount|total\s*qty|bill\s*total|balance\s*due|amount\s*in\s*words|terms\s*&|e\.?\s*&\s*o\.?\s*e|authorised|authorized|signatory|for\s+.*traders|bank\s*name|ifsc|a\/c\s*no|account\s*no|upi\s*id|thank\s*you|visit\s*again|invoice\s*no|invoice\s*date|inv\.?\s*no|bill\s*no|bill\s*date|challan\s*no|order\s*no|ref\.?\s*no|po\s*no|lr\s*no|vehicle\s*no|dispatch\s*through|transport|transy|vehicle|station|haryana|kaithal|delhi|punjab|buyer|consignee|bill\s*to|ship\s*to|deliver\s*to|state\s*code|cash\s*cf|email|e-mail|jurisdiction|subject\s*to|received\s*in\s*good|duplicate\s*for|original\s*for|triplicate)\b/i.test(
       trimmed
     ) ||
-    /\b(date|dated|mob|mobile|phone|ph|tel|email|gstin)\s*[:.-]/i.test(trimmed) ||
+    /\b(date|dated|mob|mobile|phone|ph|tel|email|gstin|pan|dl\s*no)\s*[:.-]/i.test(trimmed) ||
     /@|www\.|https?:\/\//i.test(trimmed)
   ) {
     return true;
@@ -406,31 +406,101 @@ function isGibberishOrMetadataLine(line: string): boolean {
   // Reject lines dominated by stray non-text punctuation after stripping table borders
   const alphaCount = (trimmed.match(/[a-zA-Z]/g) || []).length;
   const symbolCount = (trimmed.match(/[^a-zA-Z0-9\s.,/-]/g) || []).length;
-  if (alphaCount < 2 || symbolCount > Math.max(3, alphaCount * 0.6)) {
+  if (alphaCount < 3 || symbolCount > Math.max(3, alphaCount * 0.5)) {
     return true;
   }
 
   return false;
 }
 
+const METADATA_WORD_BLOCKLIST = new Set([
+  'email',
+  'transy',
+  'transport',
+  'vehicle',
+  'station',
+  'haryana',
+  'kaithal',
+  'cash',
+  'gst',
+  'cgst',
+  'sgst',
+  'igst',
+  'total',
+  'subtotal',
+  'amount',
+  'rate',
+  'qty',
+  'hsn',
+  'sac',
+  'invoice',
+  'date',
+  'dated',
+  'phone',
+  'mobile',
+  'bank',
+  'ifsc',
+  'signatory',
+  'traders',
+  'enterprises',
+  'agencies',
+  'agency',
+  'company',
+  'pvt',
+  'ltd',
+  'llp',
+  'india',
+  'state',
+  'code',
+  'page',
+]);
+
 function isReadableProductName(name: string): boolean {
-  const words = name
+  const rawTokens = name
     .replace(/[^a-zA-Z0-9\s-]/g, ' ')
     .trim()
     .split(/\s+/)
-    .filter((w) => w.length >= 2);
-  if (words.length === 0) return false;
+    .filter((w) => w.length > 0);
+  if (rawTokens.length === 0) return false;
 
-  // At least one real word >= 3 chars OR two >=2-char words containing a vowel (blocks pure consonant gibberish like "xqz")
-  const alphaWords = words.map((w) => w.replace(/[^a-zA-Z]/g, '')).filter((w) => w.length >= 2);
+  // Block Tesseract fragment soup like "Ww a", "BY Po", "r JA", "p VR", "ey re", "RALTS so swoops pt A"
+  const tinyTokens = rawTokens.filter((w) => w.replace(/[^a-zA-Z]/g, '').length <= 2);
+  if (rawTokens.length >= 2 && tinyTokens.length / rawTokens.length > 0.5) {
+    return false;
+  }
+
+  const alphaWords = rawTokens
+    .map((w) => w.replace(/[^a-zA-Z]/g, ''))
+    .filter((w) => w.length >= 2 && !METADATA_WORD_BLOCKLIST.has(w.toLowerCase()));
   if (alphaWords.length === 0) return false;
 
-  const hasVowelWord = alphaWords.some((w) => w.length >= 3 && /[aeiouyAEIOUY]/.test(w)) ||
-    (alphaWords.length >= 2 && alphaWords.some((w) => /[aeiouyAEIOUY]/.test(w)));
-  if (!hasVowelWord) return false;
+  // Block stray 1-letter trailing noise words combined with mostly non-grocery words (e.g. "RALTS so swoops pt A")
+  const singleCharWords = rawTokens.filter((w) => /^[a-zA-Z]$/.test(w)).length;
+  if (singleCharWords >= 1 && tinyTokens.length >= 2) {
+    return false;
+  }
 
-  const letters = name.replace(/[^a-zA-Z]/g, '');
-  if (letters.length < 3) return false;
+  // Require at least ONE real grocery-length word (>=4 letters with vowel) OR TWO >=3-letter vowel words
+  const strongWords = alphaWords.filter((w) => w.length >= 4 && /[aeiouyAEIOUY]/.test(w));
+  const mediumVowelWords = alphaWords.filter((w) => w.length >= 3 && /[aeiouyAEIOUY]/.test(w));
+  if (strongWords.length === 0 && mediumVowelWords.length < 2) {
+    return false;
+  }
+
+  // Reject ALL-CAPS gibberish tokens with <= 1 vowel for 5+ letters (e.g. RALTS, BXRTL)
+  const badCapsRatio = alphaWords.some(
+    (w) => w.length >= 5 && w === w.toUpperCase() && (w.match(/[AEIOUY]/g) || []).length <= 1
+  );
+  if (badCapsRatio && alphaWords.length <= 3) {
+    return false;
+  }
+
+  // Reject random consonant-heavy gibberish tokens
+  const totalLetters = alphaWords.join('').length;
+  const totalVowels = (alphaWords.join('').match(/[aeiouyAEIOUY]/g) || []).length;
+  if (totalLetters < 4 || totalVowels / totalLetters < 0.22) {
+    return false;
+  }
 
   return true;
 }
@@ -570,8 +640,9 @@ export function parseIndianBillText(
     if (isGibberishOrMetadataLine(rawLine)) continue;
     if (!/\d/.test(rawLine)) continue;
 
-    // Extract weight/pack FIRST (handles "350g", "1kg", "500ml", "1L", "10pcs")
-    const weightRegex = /\b(\d+(?:\.\d+)?)\s*(kg|gms|gm|g|ltr|litre|litres|l|ml|pcs|pc|pkt|pkts)\b/i;
+    // Extract pack size / weight FIRST (handles "350g", "1kg", "500ml", "1L" — avoid consuming quantity units like "6 pcs" before extracting pack size!)
+    const weightRegex = /\b(\d+(?:\.\d+)?)\s*(kg|gms|gm|g|ltr|litre|litres|l|ml)\b/i;
+    const packUnitFallbackRegex = /\b(\d+(?:\.\d+)?)\s*(pcs|pc|pkt|pkts)\b/i;
     const weightMatch = rawLine.match(weightRegex);
     let weightLabel = '1pc';
     let working = rawLine;
@@ -579,9 +650,16 @@ export function parseIndianBillText(
       let unit = weightMatch[2].toLowerCase();
       if (unit === 'gm' || unit === 'gms') unit = 'g';
       if (unit === 'ltr' || unit === 'litre' || unit === 'litres') unit = 'l';
-      if (unit === 'pcs') unit = 'pc';
       weightLabel = `${weightMatch[1]}${unit}`;
       working = working.replace(weightMatch[0], ' ');
+      // Also strip quantity unit words (pcs, pc, pkt, box, nos) so "6 pcs 185.00 1110.00" yields clean trailing columns [6, 185, 1110]
+      working = working.replace(/\b(pcs|pc|pkt|pkts|box|boxes|nos|no|units|unit|qty)\b/gi, ' ');
+    } else {
+      const packMatch = rawLine.match(packUnitFallbackRegex);
+      if (packMatch) {
+        // Treat standalone "N pcs" as quantity if there are 2+ numbers following it; only use as weightLabel if it's the pack size
+        working = working.replace(/\b(pcs|pc|pkt|pkts|box|boxes|nos|no|units|unit|qty)\b/gi, ' ');
+      }
     }
 
     // Extract GST% if explicitly written like "5%", "12%", "18%", "28%"
@@ -621,7 +699,7 @@ export function parseIndianBillText(
     const cleanedName = cleanGroceryOcrName(namePart);
     if (!isReadableProductName(cleanedName)) continue;
 
-    // Filter out HSN/SAC/barcode numbers (6-8 digit integers, or 4-digit integer before 2+ remaining numbers)
+    // Filter out HSN/SAC/barcode/phone numbers (6+ digit integers, years, or 4-digit HSN before 2+ price cols)
     const priceCols: number[] = [];
     for (let i = 0; i < trailingNumbers.length; i++) {
       const tok = trailingNumbers[i];
@@ -632,6 +710,10 @@ export function parseIndianBillText(
     }
 
     if (priceCols.length === 0) continue;
+    // Skip single bare 4-digit year integer (e.g. "2026")
+    if (priceCols.length === 1 && priceCols[0] >= 2020 && priceCols[0] <= 2099 && Number.isInteger(priceCols[0])) {
+      continue;
+    }
 
     let qty = 1;
     let purchaseRate = 0;
@@ -646,7 +728,7 @@ export function parseIndianBillText(
         if (q <= 0 || q > 500 || Math.abs(q - Math.round(q)) > 0.01) continue;
         for (let rIdx = priceCols.length - 2; rIdx > qIdx; rIdx--) {
           const r = priceCols[rIdx];
-          if (r <= 0) continue;
+          if (r <= 0 || r > 25000) continue;
           const expected = q * r;
           const diffRatio = Math.abs(expected - candidateTotal) / Math.max(1, candidateTotal);
           if (diffRatio <= 0.25) {
@@ -666,19 +748,19 @@ export function parseIndianBillText(
         lineTotal = candidateTotal;
         const rateCandidate = priceCols[priceCols.length - 2];
         purchaseRate =
-          rateCandidate > 0 && Math.abs(qty * rateCandidate - lineTotal) <= lineTotal * 0.35
+          rateCandidate > 0 && rateCandidate <= 25000 && Math.abs(qty * rateCandidate - lineTotal) <= lineTotal * 0.35
             ? rateCandidate
             : Number((lineTotal / qty).toFixed(2));
       }
     } else if (priceCols.length === 2) {
       const [first, second] = priceCols;
-      if (first >= 1 && first <= 200 && Math.abs(first - Math.round(first)) < 0.01 && second > 0) {
+      if (first >= 1 && first <= 200 && Math.abs(first - Math.round(first)) < 0.01 && second > 0 && second <= 25000) {
         qty = Math.round(first);
         purchaseRate = second;
         lineTotal = Number((qty * purchaseRate).toFixed(2));
       } else {
         qty = 1;
-        purchaseRate = second > 0 ? second : first;
+        purchaseRate = second > 0 ? second : first > 0 && second !== 0 ? first : 0;
         lineTotal = purchaseRate;
       }
     } else {
@@ -690,7 +772,7 @@ export function parseIndianBillText(
     if (purchaseRate <= 0 && lineTotal > 0) {
       purchaseRate = Number((lineTotal / qty).toFixed(2));
     }
-    if (purchaseRate <= 0 || purchaseRate > 250000) continue;
+    if (qty < 1 || qty > 500 || purchaseRate <= 0 || purchaseRate > 25000) continue;
 
     const matched = matchLocalCatalogVariant(cleanedName, weightLabel, products);
     const inferredCat = inferGroceryCategory(cleanedName, categories);

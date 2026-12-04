@@ -19,7 +19,7 @@ import { DeliveredFeedbackCard } from '../components/DeliveredFeedbackCard.tsx';
 import {
   GpsLocationPicker,
   LiveLocationPreview,
-  STORE_DEFAULT_GPS,
+  getStoreGpsPoint,
 } from '../components/LiveLocationMap.tsx';
 import { ProductCard } from '../components/ProductCard.tsx';
 import { apiRequest } from '../lib/api.ts';
@@ -920,25 +920,30 @@ export function OrderTrackingPage({
               </p>
             )}
 
-            <LiveLocationPreview
-              title={
-                typeof order.delivery_partner_lat === 'number'
-                  ? `Delivery Partner: ${order.delivery_partner_name || 'On the way'}`
-                  : 'Pawan Karyana Store Dispatch Pin (Ashoka Garden Colony, Kaithal)'
-              }
-              lat={typeof order.delivery_partner_lat === 'number' ? order.delivery_partner_lat : STORE_DEFAULT_GPS.lat}
-              lng={typeof order.delivery_partner_lng === 'number' ? order.delivery_partner_lng : STORE_DEFAULT_GPS.lng}
-              subtitle={
-                order.delivery_partner_location_note ||
-                (typeof order.delivery_partner_lat === 'number'
-                  ? 'Heading toward your delivery address'
-                  : STORE_DEFAULT_GPS.address)
-              }
-              otherLat={order.customer_lat}
-              otherLng={order.customer_lng}
-              otherLabel="Your Location"
-              heightClass="h-56"
-            />
+            {(() => {
+              const shopOrigin = getStoreGpsPoint(storeInfo?.liveStatus?.settings);
+              return (
+                <LiveLocationPreview
+                  title={
+                    typeof order.delivery_partner_lat === 'number'
+                      ? `Delivery Partner: ${order.delivery_partner_name || 'On the way'}`
+                      : 'Pawan Karyana Store Dispatch Pin'
+                  }
+                  lat={typeof order.delivery_partner_lat === 'number' ? order.delivery_partner_lat : shopOrigin.lat}
+                  lng={typeof order.delivery_partner_lng === 'number' ? order.delivery_partner_lng : shopOrigin.lng}
+                  subtitle={
+                    order.delivery_partner_location_note ||
+                    (typeof order.delivery_partner_lat === 'number'
+                      ? 'Heading toward your delivery address'
+                      : shopOrigin.address)
+                  }
+                  otherLat={order.customer_lat}
+                  otherLng={order.customer_lng}
+                  otherLabel="Your Location"
+                  heightClass="h-56"
+                />
+              );
+            })()}
           </div>
 
           {/* Two-Way Customer Live Pin & Instructions Updater */}
@@ -948,18 +953,21 @@ export function OrderTrackingPage({
               <span>Your Live Delivery Address &amp; Pin (Visible to Store)</span>
             </h2>
 
-            {typeof order.customer_lat === 'number' && typeof order.customer_lng === 'number' && (
-              <LiveLocationPreview
-                title="Your Saved Live Delivery Pin"
-                lat={order.customer_lat}
-                lng={order.customer_lng}
-                subtitle={order.customer_location_note || order.delivery_address}
-                otherLat={order.delivery_partner_lat ?? STORE_DEFAULT_GPS.lat}
-                otherLng={order.delivery_partner_lng ?? STORE_DEFAULT_GPS.lng}
-                otherLabel={typeof order.delivery_partner_lat === 'number' ? 'Delivery Partner' : 'Store'}
-                heightClass="h-44"
-              />
-            )}
+            {typeof order.customer_lat === 'number' && typeof order.customer_lng === 'number' && (() => {
+              const shopOrigin = getStoreGpsPoint(storeInfo?.liveStatus?.settings);
+              return (
+                <LiveLocationPreview
+                  title="Your Saved Live Delivery Pin"
+                  lat={order.customer_lat}
+                  lng={order.customer_lng}
+                  subtitle={order.customer_location_note || order.delivery_address}
+                  otherLat={order.delivery_partner_lat ?? shopOrigin.lat}
+                  otherLng={order.delivery_partner_lng ?? shopOrigin.lng}
+                  otherLabel={typeof order.delivery_partner_lat === 'number' ? 'Delivery Partner' : 'Store'}
+                  heightClass="h-44"
+                />
+              );
+            })()}
 
             {order.order_status !== 'Delivered' && order.order_status !== 'Cancelled' && (
               <div className="space-y-3 pt-1">
@@ -967,6 +975,7 @@ export function OrderTrackingPage({
                   lat={custLat}
                   lng={custLng}
                   note={custNote}
+                  storeOrigin={getStoreGpsPoint(storeInfo?.liveStatus?.settings)}
                   title="Update Your Live GPS Pin or Pick Kaithal Landmark"
                   subtitle="Detect GPS, pick nearest Kaithal landmark, or paste your Google Maps link and click Save below."
                   previewTitle="Updated Delivery Pin Preview"

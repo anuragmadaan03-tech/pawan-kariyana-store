@@ -129,6 +129,8 @@ ownerRouter.put('/owner/store-status', (req: AuthedRequest, res) => {
     primaryQrImage,
     backupQrImage,
     address,
+    storeLat,
+    storeLng,
     gstin,
   } = req.body || {};
 
@@ -146,11 +148,22 @@ ownerRouter.put('/owner/store-status', (req: AuthedRequest, res) => {
     return;
   }
 
+  const parsedStoreLat = storeLat !== undefined && storeLat !== null && storeLat !== '' ? Number(storeLat) : Number(current.store_lat ?? 29.8012);
+  const parsedStoreLng = storeLng !== undefined && storeLng !== null && storeLng !== '' ? Number(storeLng) : Number(current.store_lng ?? 76.4118);
+  const validStoreLat =
+    Number.isFinite(parsedStoreLat) && parsedStoreLat >= -90 && parsedStoreLat <= 90
+      ? Number(parsedStoreLat.toFixed(6))
+      : Number(current.store_lat ?? 29.8012);
+  const validStoreLng =
+    Number.isFinite(parsedStoreLng) && parsedStoreLng >= -180 && parsedStoreLng <= 180
+      ? Number(parsedStoreLng.toFixed(6))
+      : Number(current.store_lng ?? 76.4118);
+
   db.prepare(
     `UPDATE store_settings SET
        store_name = ?, tagline = ?, phone = ?, whatsapp_number = ?, upi_id = ?,
        backup_upi_id = ?, primary_qr_image = ?, backup_qr_image = ?,
-       address = ?, gstin = ?,
+       address = ?, store_lat = ?, store_lng = ?, gstin = ?,
        is_open = ?, online_orders_paused = ?, opening_time = ?, closing_time = ?,
        weekly_holiday = ?, sunday_status = ?, special_notice = ?, updated_at = datetime('now')
      WHERE id = 1`
@@ -164,6 +177,8 @@ ownerRouter.put('/owner/store-status', (req: AuthedRequest, res) => {
     String(primaryQrImage ?? current.primary_qr_image ?? '').trim(),
     String(backupQrImage ?? current.backup_qr_image ?? '').trim(),
     nextAddress,
+    validStoreLat,
+    validStoreLng,
     String(gstin ?? current.gstin).trim(),
     nextOpen,
     nextPaused,
@@ -381,6 +396,93 @@ ownerRouter.post('/owner/products', (req: AuthedRequest, res) => {
   const product = db.prepare('SELECT * FROM products WHERE id = ?').get(productId);
   const savedVariants = db.prepare('SELECT * FROM product_variants WHERE product_id = ?').all(productId);
   res.status(201).json({ product: { ...(product as object), variants: savedVariants } });
+});
+
+// Fast Bulk Product Add (Grid / Paste List / Starter Templates)
+ownerRouter.post('/owner/products/bulk', (req: AuthedRequest, res) => {
+  const { items } = req.body || {};
+  if (!Array.isArray(items) || items.length === 0) {
+    res.status(400).json({ error: 'Add at least one product row to save.' });
+    return;
+  }
+
+  const validItems = items.filter(
+    (it) => it && String(it.name || '').trim().length >= 2 && Number(it.sellingPrice) > 0
+  );
+  if (validItems.length === 0) {
+    res.status(400).json({ error: 'Every product needs a valid Name and Selling Price (> ₹0).' });
+    return;
+  }
+
+  const defaultCat = db
+    .prepare('SELECT id FROM categories WHERE is_active = 1 ORDER BY sort_order ASC, id ASC LIMIT 1')
+    .get() as { id: number } | undefined;
+  const fallbackCategoryId = defaultCat?.id || 1;
+
+  const createdIds = db.transaction(() => {
+    const insProd = db.prepare(
+      `INSERT INTO products (
+        name, brand, category_id, description, image_url, gst_percent, expiry_date,
+        is_featured, is_bestseller, is_special_offer, is_active
+      ) VALUES (?, ?, ?, ?, '', ?, '', 0, 0, 0, 1)`
+    );
+    const insVar = db.prepare(
+      `INSERT INTO product_variants (
+        product_id, weight_label, sku, purchase_price, selling_price, discount_price, stock_qty, low_stock_threshold
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 10)`
+    );
+    const insLedger = db.prepare(
+      `INSERT INTO stock_ledger (product_id, variant_id, change_qty, reason, reference_id)
+       VALUES (?, ?, ?, 'Initial Stock', 'Quick Bulk Add')`
+    );
+
+    const ids: number[] = [];
+    for (const item of validItems) {
+      const cleanName = String(item.name).trim();
+      const catId = Number(item.categoryId) || fallbackCategoryId;
+      const sellingPrice = Math.max(1, Number(item.sellingPrice));
+      const purchasePrice = Math.max(0, Number(item.purchasePrice) || Math.round(sellingPrice * 0.85));
+      const discountPrice =
+        item.discountPrice && Number(item.discountPrice) > 0 && Number(item.discountPrice) < sellingPrice
+          ? Number(item.discountPrice)
+          : null;
+      const stockQty = Math.max(0, Math.round(Number(item.stockQty) || 0));
+      const weightLabel = String(item.weightLabel || '1kg').trim() || '1kg';
+
+      const pRes = insProd.run(
+        cleanName,
+        String(item.brand || '').trim(),
+        catId,
+        String(item.description || '').trim(),
+        Math.max(0, Number(item.gstPercent) || 0)
+      );
+      const pid = Number(pRes.lastInsertRowid);
+      const vRes = insVar.run(
+        pid,
+        weightLabel,
+        `QK-${pid}`,
+        purchasePrice,
+        sellingPrice,
+        discountPrice,
+        stockQty
+      );
+      if (stockQty > 0) {
+        insLedger.run(pid, Number(vRes.lastInsertRowid), stockQty);
+      }
+      ids.push(pid);
+    }
+    return ids;
+  })();
+
+  logAudit(
+    'owner',
+    req.user!.name,
+    'BULK_CREATE_PRODUCTS',
+    'product',
+    createdIds.length,
+    `Quick-added ${createdIds.length} products`
+  );
+  res.status(201).json({ success: true, createdCount: createdIds.length, createdIds });
 });
 
 ownerRouter.put('/owner/products/:id', (req: AuthedRequest, res) => {

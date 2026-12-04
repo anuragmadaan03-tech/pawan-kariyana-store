@@ -219,7 +219,6 @@ Return strictly accurate numbers and valid JSON matching the schema.`;
       ],
     },
     config: {
-      temperature: 0.1,
       maxOutputTokens: 8192,
       responseMimeType: 'application/json',
       responseSchema: {

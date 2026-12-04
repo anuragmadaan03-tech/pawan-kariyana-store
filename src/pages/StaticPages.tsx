@@ -1,5 +1,6 @@
 import { Clock, MapPin, MessageCircle, Phone } from 'lucide-react';
 import { useState } from 'react';
+import { LiveLocationPreview, getStoreGpsPoint } from '../components/LiveLocationMap.tsx';
 import { StoreLogoMark } from '../components/NavbarAndFooter.tsx';
 import { apiRequest } from '../lib/api.ts';
 import type { StoreInfoBundle } from '../types.ts';
@@ -92,6 +93,18 @@ export function ContactPage({ storeInfo }: { storeInfo: StoreInfoBundle | null }
               <span>Chat on WhatsApp ({wa})</span>
             </a>
           </div>
+          {(() => {
+            const shopPin = getStoreGpsPoint(settings);
+            return (
+              <LiveLocationPreview
+                title={settings?.store_name || 'Pawan Karyana Store'}
+                lat={shopPin.lat}
+                lng={shopPin.lng}
+                subtitle={shopPin.address}
+                heightClass="h-48"
+              />
+            );
+          })()}
         </div>
 
         <form onSubmit={handleSubmit} className="rounded-xl border border-slate-200 bg-slate-50 p-6 lg:col-span-7 space-y-4">

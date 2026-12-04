@@ -123,6 +123,8 @@ export interface StoreSettings {
   primary_qr_image?: string;
   backup_qr_image?: string;
   address: string;
+  store_lat?: number;
+  store_lng?: number;
   gstin: string;
   is_open: number;
   online_orders_paused: number;

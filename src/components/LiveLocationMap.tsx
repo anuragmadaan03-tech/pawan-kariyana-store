@@ -10,17 +10,33 @@ export interface GpsPoint {
 }
 
 export const STORE_DEFAULT_GPS: GpsPoint = {
-  lat: 29.7984,
-  lng: 76.4048,
+  lat: 29.8012,
+  lng: 76.4118,
   address:
     'Ashoka Garden Colony, Gali No. 9, Jat School Gate No. 4 Samne Wali Gali, Luminous Center ke Samne, Pawan Karyana Store, Kaithal, Haryana 136027',
 };
 
+export function getStoreGpsPoint(settings?: { store_lat?: number; store_lng?: number; address?: string } | null): GpsPoint {
+  const lat =
+    typeof settings?.store_lat === 'number' && Number.isFinite(settings.store_lat)
+      ? settings.store_lat
+      : STORE_DEFAULT_GPS.lat;
+  const lng =
+    typeof settings?.store_lng === 'number' && Number.isFinite(settings.store_lng)
+      ? settings.store_lng
+      : STORE_DEFAULT_GPS.lng;
+  return {
+    lat,
+    lng,
+    address: settings?.address || STORE_DEFAULT_GPS.address,
+  };
+}
+
 export const KAITHAL_LANDMARK_PINS: Array<{ label: string; lat: number; lng: number; note: string }> = [
   {
     label: 'Ashoka Garden / Jat School Gate 4',
-    lat: 29.7984,
-    lng: 76.4048,
+    lat: 29.8012,
+    lng: 76.4118,
     note: 'Ashoka Garden Colony, Gali No. 9, Jat School Gate No. 4 Samne Wali Gali, Near Luminous Center, Kaithal',
   },
   {
@@ -450,6 +466,9 @@ export function GpsLocationPicker({
   title = 'Live GPS Location & Interactive Kaithal Map',
   subtitle = 'Tap Detect GPS, or directly tap/drag your pin anywhere on the Kaithal map below.',
   previewTitle = 'Tap Map or Drag Blue Pin to Exact Delivery Spot',
+  storeOrigin,
+  showStorePin = true,
+  noteLabel = 'Live Address / GPS Landmark Note',
 }: {
   lat: number | null;
   lng: number | null;
@@ -458,14 +477,18 @@ export function GpsLocationPicker({
   title?: string;
   subtitle?: string;
   previewTitle?: string;
+  storeOrigin?: GpsPoint;
+  showStorePin?: boolean;
+  noteLabel?: string;
 }) {
   const [gpsLoading, setGpsLoading] = useState(false);
   const [gpsStatus, setGpsStatus] = useState('');
   const [mapLinkInput, setMapLinkInput] = useState('');
   const [showInteractiveMap, setShowInteractiveMap] = useState(true);
 
-  const activeLat = lat ?? STORE_DEFAULT_GPS.lat;
-  const activeLng = lng ?? STORE_DEFAULT_GPS.lng;
+  const originPoint = storeOrigin || STORE_DEFAULT_GPS;
+  const activeLat = lat ?? originPoint.lat;
+  const activeLng = lng ?? originPoint.lng;
 
   async function handleDetectGps() {
     setGpsStatus('');
@@ -483,9 +506,9 @@ export function GpsLocationPicker({
       // Auto-select Kaithal center if pin wasn't set so map works immediately
       if (lat === null || lng === null) {
         onChange({
-          lat: STORE_DEFAULT_GPS.lat,
-          lng: STORE_DEFAULT_GPS.lng,
-          note: note || STORE_DEFAULT_GPS.address || 'Ashoka Garden Colony, Kaithal',
+          lat: originPoint.lat,
+          lng: originPoint.lng,
+          note: note || originPoint.address || 'Ashoka Garden Colony, Kaithal',
         });
       }
       setGpsStatus(
@@ -602,9 +625,9 @@ export function GpsLocationPicker({
               {previewTitle}
             </span>
             <div className="flex items-center gap-2">
-              {lat !== null && lng !== null && (
+              {showStorePin && lat !== null && lng !== null && (
                 <span className="rounded bg-emerald-100 px-2 py-0.5 font-mono text-[11px] font-bold text-emerald-800">
-                  {computeDistanceKm(activeLat, activeLng, STORE_DEFAULT_GPS.lat, STORE_DEFAULT_GPS.lng)} km from Store
+                  {computeDistanceKm(activeLat, activeLng, originPoint.lat, originPoint.lng)} km from Store
                 </span>
               )}
               <a
@@ -622,9 +645,9 @@ export function GpsLocationPicker({
           <InteractiveLeafletCanvas
             lat={activeLat}
             lng={activeLng}
-            primaryLabel={lat !== null ? 'Your Pin (Drag/Tap)' : 'Tap Anywhere to Set Pin'}
-            otherLat={STORE_DEFAULT_GPS.lat}
-            otherLng={STORE_DEFAULT_GPS.lng}
+            primaryLabel={lat !== null ? 'Selected Pin (Drag/Tap)' : 'Tap Anywhere to Set Pin'}
+            otherLat={showStorePin ? originPoint.lat : null}
+            otherLng={showStorePin ? originPoint.lng : null}
             otherLabel="Pawan Karyana Store"
             interactive
             onPick={handleMapTap}
@@ -633,10 +656,10 @@ export function GpsLocationPicker({
 
           <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-3 py-1.5 text-[11px] text-slate-600">
             <span>
-              Tip: Apne ghar/gali par map me kahin bhi <strong>tap karein</strong> ya blue pin drag karein.
+              Tip: Map par sahi jagah <strong>tap karein</strong> ya blue pin drag karein.
             </span>
             <span className="font-mono font-semibold text-slate-800">
-              {lat !== null && lng !== null ? `${lat.toFixed(5)}, ${lng.toFixed(5)}` : 'Default: Store HQ (Tap map to pin)'}
+              {lat !== null && lng !== null ? `${lat.toFixed(5)}, ${lng.toFixed(5)}` : 'Tap map or paste Google Maps link'}
             </span>
           </div>
         </div>
@@ -650,7 +673,7 @@ export function GpsLocationPicker({
             type="text"
             value={mapLinkInput}
             onChange={(e) => setMapLinkInput(e.target.value)}
-            placeholder="Paste Google Maps URL or coordinates (e.g. 29.7984, 76.4048)"
+            placeholder="Paste Google Maps URL or coordinates (e.g. 29.8012, 76.4118)"
             className="h-9 w-full rounded-lg border border-slate-300 bg-white pr-3 pl-8 text-xs focus:border-blue-600 focus:outline-none"
           />
         </div>
@@ -664,7 +687,7 @@ export function GpsLocationPicker({
       </div>
 
       <div>
-        <label className="block text-xs font-semibold text-slate-700">Live Address / GPS Landmark Note</label>
+        <label className="block text-xs font-semibold text-slate-700">{noteLabel}</label>
         <input
           type="text"
           value={note}

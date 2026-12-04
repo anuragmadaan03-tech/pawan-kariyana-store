@@ -26,11 +26,13 @@ export function BillScannerPanel({
   products,
   categories = [],
   onInventoryUpdated,
+  onOpenFastAdd,
 }: {
   token: string;
   products: Product[];
   categories?: Category[];
   onInventoryUpdated: () => Promise<void>;
+  onOpenFastAdd?: () => void;
 }) {
   const [cameraActive, setCameraActive] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -166,6 +168,47 @@ export function BillScannerPanel({
     };
   }
 
+  async function optimizeImageForAi(dataUrl: string, mime: string): Promise<{ base64: string; mimeType: string }> {
+    if (mime === 'application/pdf' || typeof document === 'undefined') {
+      return { base64: dataUrl, mimeType: mime };
+    }
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const maxDim = 2200;
+          let w = img.naturalWidth || img.width;
+          let h = img.naturalHeight || img.height;
+          if (!w || !h) {
+            resolve({ base64: dataUrl, mimeType: mime });
+            return;
+          }
+          if (w > maxDim || h > maxDim) {
+            const ratio = Math.min(maxDim / w, maxDim / h);
+            w = Math.round(w * ratio);
+            h = Math.round(h * ratio);
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve({ base64: dataUrl, mimeType: mime });
+            return;
+          }
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          resolve({ base64: canvas.toDataURL('image/jpeg', 0.9), mimeType: 'image/jpeg' });
+        } catch {
+          resolve({ base64: dataUrl, mimeType: mime });
+        }
+      };
+      img.onerror = () => resolve({ base64: dataUrl, mimeType: mime });
+      img.src = dataUrl;
+    });
+  }
+
   async function handleAnalyzeBillWithGemini() {
     if (!filePreview) {
       setError('Please capture or upload a purchase invoice first.');
@@ -179,12 +222,13 @@ export function BillScannerPanel({
     setRawOcrText('');
     setOcrConfidence(null);
     try {
+      const prepared = await optimizeImageForAi(filePreview, fileMime);
       const res = await apiRequest<{
         scanResult: Omit<ScannedBillDraft, 'items'> & { items: Array<Omit<ScannedItemDraft, 'included'>> };
       }>('/api/owner/bill-scanner/analyze', {
         method: 'POST',
         token,
-        body: { fileBase64: filePreview, mimeType: fileMime },
+        body: { fileBase64: prepared.base64, mimeType: prepared.mimeType },
       });
 
       const items = (res.scanResult.items || []).map(resolveCategoryForDraftItem);
@@ -229,18 +273,19 @@ export function BillScannerPanel({
 
     try {
       let extraItems: ScannedItemDraft[] = [];
+      const prepared = mime === 'application/pdf' ? { base64: dataUrl, mimeType: mime } : await optimizeImageForAi(dataUrl, mime);
       try {
         const res = await apiRequest<{
           scanResult: Omit<ScannedBillDraft, 'items'> & { items: Array<Omit<ScannedItemDraft, 'included'>> };
         }>('/api/owner/bill-scanner/analyze', {
           method: 'POST',
           token,
-          body: { fileBase64: dataUrl, mimeType: mime },
+          body: { fileBase64: prepared.base64, mimeType: prepared.mimeType },
         });
         extraItems = (res.scanResult.items || []).map(resolveCategoryForDraftItem);
       } catch {
         if (mime !== 'application/pdf') {
-          const offlineRes = await runOfflineBillScan(dataUrl, products, categories);
+          const offlineRes = await runOfflineBillScan(prepared.base64, products, categories);
           extraItems = offlineRes.items;
         }
       }
@@ -506,6 +551,17 @@ export function BillScannerPanel({
             <span>Enter Bill Manually</span>
           </button>
 
+          {onOpenFastAdd && (
+            <button
+              type="button"
+              onClick={onOpenFastAdd}
+              className="inline-flex h-11 items-center gap-2 rounded-lg border border-emerald-300 bg-emerald-50 px-4 text-sm font-semibold text-emerald-800 hover:bg-emerald-100"
+            >
+              <Sparkles className="h-4 w-4" />
+              <span>Fast Bulk / List Product Add</span>
+            </button>
+          )}
+
           {filePreview && (
             <>
               <button
@@ -519,21 +575,22 @@ export function BillScannerPanel({
                 ) : (
                   <Sparkles className="h-4 w-4" />
                 )}
-                <span>{analyzing && scanMode === 'ai' ? 'Reading Invoice with Gemini AI...' : 'Scan Bill with Gemini AI (Recommended)'}</span>
+                <span>{analyzing && scanMode === 'ai' ? 'Reading All Bill Items...' : 'Scan Bill with AI (Accurate)'}</span>
               </button>
 
               <button
                 type="button"
                 disabled={analyzing}
                 onClick={handleOfflineOcr}
-                className="inline-flex h-11 items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 text-sm font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-60"
+                className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-60"
+                title="Use only when internet is off; AI Scan gives much better accuracy"
               >
                 {analyzing && scanMode === 'offline' ? (
-                  <RefreshCw className="h-4 w-4 animate-spin" />
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
                 ) : (
-                  <FileText className="h-4 w-4" />
+                  <FileText className="h-3.5 w-3.5" />
                 )}
-                <span>{analyzing && scanMode === 'offline' ? 'Running Offline OCR...' : 'Offline Bill OCR (Free)'}</span>
+                <span>{analyzing && scanMode === 'offline' ? 'Scanning Offline...' : 'Offline Fallback'}</span>
               </button>
             </>
           )}
